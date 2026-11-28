@@ -120,7 +120,7 @@ impl Source {
             let found = find(&self.reader).and_then(|p| Some((p, load(&self.reader, &p)?)));
             self.next = Instant::now() + self.wait;
             // Im Menü gibt es keine Liste; dann immer seltener.
-            self.wait = (self.wait * 2).min(Duration::from_secs(8));
+            self.wait = (self.wait * 2).min(Duration::from_secs(30));
             if let Some((p, c)) = found {
                 self.place = Some(p);
                 let stamp = commands::stamp(&self.reader, &p);

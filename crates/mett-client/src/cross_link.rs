@@ -14,7 +14,7 @@ const LOOK: Duration = Duration::from_millis(250);
 const FIRST: Duration = Duration::from_millis(500);
 const SLOWEST: Duration = Duration::from_secs(60);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
-const REST: Duration = Duration::from_secs(10);
+const REST: Duration = Duration::from_secs(30);
 
 pub struct CrossLink {
     jobs: Sender<Option<Option<(u32, bool)>>>,

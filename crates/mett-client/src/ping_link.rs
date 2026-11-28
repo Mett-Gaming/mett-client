@@ -9,7 +9,7 @@ const LOOK: Duration = Duration::from_secs(1);
 const FIRST: Duration = Duration::from_secs(1);
 const SLOWEST: Duration = Duration::from_secs(60);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
-const REST: Duration = Duration::from_secs(10);
+const REST: Duration = Duration::from_secs(30);
 
 pub struct PingLink {
     jobs: Sender<Option<Option<(u32, bool)>>>,
@@ -89,8 +89,8 @@ impl Worker {
             self.objects.clear();
             (self.next, self.wait, self.searched) = (Instant::now(), FIRST, None);
         } else if w.is_some_and(|w| w.1) && !self.want.is_some_and(|w| w.1) {
-            self.wait = FIRST;
-            self.next = self.searched.map_or(Instant::now(), |t| t + REST);
+            // Nach Menü oder Fokuswechsel nicht gleich wieder von vorn.
+            self.next = self.next.max(self.searched.map_or(Instant::now(), |t| t + REST));
         }
         self.want = w;
     }

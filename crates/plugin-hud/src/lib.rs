@@ -99,11 +99,20 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         s.sheets_new = true;
     }
     input::tick();
+    // Der Client schickt oft dasselbe; neu gezeichnet wird nur, was sich ändert.
+    let mut changed = false;
     match link(|l| (l.alive(), l.scene())) {
-        Some((true, Some(bytes))) => s.scene = wire::decode(&bytes).unwrap_or_default(),
+        Some((true, Some(bytes))) => {
+            let scene = wire::decode(&bytes).unwrap_or_default();
+            changed = scene != s.scene;
+            s.scene = scene;
+        }
         Some((true, None)) => {}
         // Ohne Client bleibt nichts stehen.
-        _ => s.scene.clear(),
+        _ => {
+            changed = !s.scene.is_empty();
+            s.scene.clear();
+        }
     }
     let alive = link(|l| l.alive()).unwrap_or(false);
     for d in link(|l| l.sheets()).unwrap_or_default() {
@@ -119,11 +128,12 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
     }
     let Some(n) = &mut s.native else { return Ok(()) };
     if std::mem::take(&mut s.sheets_new) {
+        changed = true;
         n.painter.set_symbols(Symbols(s.sheets.values().map(|s| (s.id, s.clone())).collect()));
     }
     let size = n.size()?;
     if !s.scene.is_empty() && !zoom::hides() {
-        n.draw(&s.scene)?;
+        n.draw(&s.scene, changed)?;
     }
     let frames = METT_HUD[0].fetch_add(1, SeqCst) + 1;
     link(|l| l.report(size, frames, METT_HUD[1].load(SeqCst)));

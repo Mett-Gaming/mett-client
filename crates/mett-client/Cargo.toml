@@ -8,6 +8,10 @@ publish.workspace = true
 name = "MettClient"
 path = "src/main.rs"
 
+[features]
+# Nur für die Entwicklung: Befehle aus einer Datei (`dev.rs`). Nie im Paket.
+entwicklung = []
+
 [dependencies]
 serde_json.workspace = true
 hud = { path = "../hud" }

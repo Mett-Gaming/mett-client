@@ -24,7 +24,7 @@ const SLOWEST: Duration = Duration::from_secs(60);
 /// Menüs verdecken die Leiste nur; erst wenn sie beim Spielen so lange fehlt, gilt sie als weg.
 const GONE: Duration = Duration::from_secs(3);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
-const REST: Duration = Duration::from_secs(15);
+const REST: Duration = Duration::from_secs(30);
 /// So oft werden schon gefundene Blöcke verglichen; das ist billig.
 const LOOK: Duration = Duration::from_millis(500);
 

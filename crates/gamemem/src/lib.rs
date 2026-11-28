@@ -115,10 +115,24 @@ unsafe impl Sync for Reader {}
 
 impl Reader {
     /// Geht alle beschreibbaren Bereiche mit mehreren Threads durch. `f` bekommt Adresse und Inhalt.
+    #[track_caller]
     pub fn scan<T: Send>(&self, f: &(dyn Fn(usize, &[u8]) -> Vec<T> + Sync)) -> Vec<T> {
+        let from = std::panic::Location::caller();
+        if scans::stopped() {
+            return vec![];
+        }
+        // Immer nur eine Suche zugleich, mit Pause danach: Das Spiel bekommt den Speicher und die Kerne zurück.
+        let _turn = scans::turn();
+        let started = std::time::Instant::now();
+        let found = self.scan_all(f);
+        scans::note(from, started);
+        found
+    }
+
+    fn scan_all<T: Send>(&self, f: &(dyn Fn(usize, &[u8]) -> Vec<T> + Sync)) -> Vec<T> {
         // Dem Spiel bleiben genug Kerne.
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let threads = (cores / 4).clamp(1, 4);
+        let threads = (cores / 8).clamp(1, 2);
         let regions = self.writable_regions();
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|t| {
@@ -128,7 +142,9 @@ impl Reader {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
                 }
                 let (mut out, mut buf) = (vec![], vec![]);
-                while let Some((at, size)) = regions.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                while let Some((at, size)) =
+                    regions.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|_| !scans::stopped())
+                {
                     buf.resize(*size, 0);
                     if self.read(*at, &mut buf).is_ok() {
                         out.extend(f(*at, &buf));
@@ -139,6 +155,73 @@ impl Reader {
             let handles: Vec<_> = (0..threads).map(|_| t.spawn(work)).collect();
             handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
         })
+    }
+}
+
+/// Wann und von wo der ganze Speicher durchsucht wurde. Nur für die Diagnose, nur im Arbeitsspeicher.
+pub mod scans {
+    use std::panic::Location;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const KEEP: Duration = Duration::from_secs(300);
+    static ALL: Mutex<Vec<(Instant, &'static str, u32, Duration)>> = Mutex::new(Vec::new());
+    /// Ende und Dauer der letzten Suche.
+    static LAST: Mutex<Option<(Instant, Duration)>> = Mutex::new(None);
+    static TURN: Mutex<()> = Mutex::new(());
+    static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Das Programm endet: Ab jetzt findet jede Suche sofort nichts.
+    pub fn stop() {
+        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn stopped() -> bool {
+        STOP.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    /// Nach einer Suche so viel länger Pause, als sie gedauert hat; höchstens ein Siebtel der Zeit wird gesucht.
+    const PAUSE: u32 = 6;
+    const LONGEST: Duration = Duration::from_secs(3);
+
+    pub(crate) fn turn() -> std::sync::MutexGuard<'static, ()> {
+        let guard = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let last = *LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((end, took)) = last {
+            let until = end + (took * PAUSE).min(LONGEST);
+            while Instant::now() < until && !stopped() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        guard
+    }
+
+    pub(crate) fn note(from: &'static Location<'static>, started: Instant) {
+        let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|s| s.0.elapsed() < KEEP);
+        all.push((started, from.file(), from.line(), started.elapsed()));
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), started.elapsed()));
+    }
+
+    /// Die letzten fünf Minuten je Aufrufer: Anzahl und Zeit, die meiste zuerst.
+    pub fn report() -> String {
+        let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by: Vec<(String, u32, Duration)> = vec![];
+        for (_, file, line, took) in all.iter().filter(|s| s.0.elapsed() < KEEP) {
+            let name = format!("{}:{line}", file.rsplit(['/', '\\']).next().unwrap_or(file));
+            match by.iter_mut().find(|b| b.0 == name) {
+                Some(b) => (b.1, b.2) = (b.1 + 1, b.2 + *took),
+                None => by.push((name, 1, *took)),
+            }
+        }
+        by.sort_by_key(|b| std::cmp::Reverse(b.2));
+        let total: Duration = by.iter().map(|b| b.2).sum();
+        let top: Vec<String> =
+            by.iter().take(6).map(|b| format!("{} {}× {:.1}s", b.0, b.1, b.2.as_secs_f32())).collect();
+        format!(
+            "{:.1}s in 5 min; {}",
+            total.as_secs_f32(),
+            if top.is_empty() { "keine".into() } else { top.join(", ") }
+        )
     }
 }
 

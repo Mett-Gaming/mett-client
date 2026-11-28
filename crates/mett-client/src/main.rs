@@ -8,6 +8,8 @@ mod apple_link;
 mod chat_keys;
 mod chat_link;
 mod cross_link;
+#[cfg(feature = "entwicklung")]
+mod dev;
 mod editor;
 mod focus;
 mod game;
@@ -169,6 +171,8 @@ fn run() -> Result<i32> {
         }
         window::stop(hwnd);
         with_app(|a| a.close_editor());
+        // Laufende und wartende Suchen sofort beenden, sonst dauert das Schließen.
+        gamemem::scans::stop();
         let app = APP.with(|a| a.borrow_mut().take());
         let (timed_out, save_failed) = app.as_ref().map_or((false, false), |a| (a.timed_out, a.save_failed));
         // Erst die Verbindungen schließen, dann die Plugins aus dem Spiel nehmen.

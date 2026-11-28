@@ -147,7 +147,7 @@ pub fn find_traced(r: &Reader, image: &Range<u64>, file: &HashMap<String, f32>, 
     // Beide Namen müssen dieselbe Art und denselben Abstand ergeben. Beschreibungen liegen hintereinander, deshalb passt
     // auch der Abstand zur nächsten; nur beim richtigen stimmen Namen und Werte mit der Datei überein.
     let kinds = |k: usize| options.iter().filter(|o| o.0 == k).map(|o| (o.1, o.2)).collect::<HashSet<_>>();
-    let mut good = vec![];
+    let mut candidates = vec![];
     for (table, name) in kinds(0).intersection(&kinds(1)).copied() {
         trace.kinds += 1;
         let one = |k: usize| {
@@ -157,11 +157,54 @@ pub fn find_traced(r: &Reader, image: &Range<u64>, file: &HashMap<String, f32>, 
         };
         let (Some(spacing), Some(opacity)) = (one(0), one(1)) else { continue };
         trace.single += 1;
-        if let Some(value) = value(&all(r, read, table, name), file, trace) {
+        candidates.push((table, name, spacing, opacity));
+    }
+    // Alle Kandidaten in einem Durchgang, statt einmal je Kandidat.
+    let keys: Vec<(u64, u64)> = candidates.iter().map(|c| (c.0, c.1)).collect();
+    let mut found = every(r, read, &keys);
+    let mut good = vec![];
+    for (k, (table, name, spacing, opacity)) in candidates.into_iter().enumerate() {
+        if let Some(value) = value(&std::mem::take(&mut found[k]), file, trace) {
             good.push(Options { table, name, value, spacing, opacity });
         }
     }
     if good.len() == 1 { good.pop() } else { None }
+}
+
+/// Namen und Felder aller Einstellungen je Art, für mehrere Arten in einem Durchgang.
+fn every(r: &Reader, read: Read, keys: &[(u64, u64)]) -> Vec<Vec<(String, Vec<f32>)>> {
+    let mut out = vec![vec![]; keys.len()];
+    if keys.is_empty() {
+        return out;
+    }
+    let hits = r.scan(&|at, b| {
+        let mut hits = vec![];
+        for (i, w) in b.as_chunks::<8>().0.iter().enumerate() {
+            let v = u64::from_le_bytes(*w);
+            for (k, (table, name)) in keys.iter().enumerate() {
+                if v != *table {
+                    continue;
+                }
+                let at = (at + i * 8) as u64;
+                let Some(n) = word(read, at + 8).and_then(|d| d.checked_add(*name)).and_then(|t| text(read, t)) else {
+                    continue;
+                };
+                let mut f = vec![0u8; (FIELDS.end - FIELDS.start) as usize];
+                if read(at + FIELDS.start, &mut f) {
+                    hits.push((
+                        k,
+                        n,
+                        f.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect::<Vec<f32>>(),
+                    ));
+                }
+            }
+        }
+        hits
+    });
+    for (k, n, f) in hits {
+        out[k].push((n, f));
+    }
+    out
 }
 
 /// Namen und Felder aller Einstellungen dieser Art.

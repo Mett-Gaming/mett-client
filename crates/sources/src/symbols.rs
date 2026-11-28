@@ -67,7 +67,9 @@ impl Source {
         }
         // Im ruhigen Takt liegt die letzte Suche bis zu `LAST` zurück.
         let stale = self.next.checked_sub(self.gap).is_some_and(|t| t.elapsed() >= CALM);
-        if inside && (Instant::now() >= self.next || (opened && stale)) {
+        // Gebraucht werden die Tafeln erst im Chat: Gesucht wird beim Öffnen, danach nur, solange sich noch etwas tut.
+        let settling = self.wait < LAST && !self.raw.is_empty();
+        if inside && ((opened && (stale || self.raw.is_empty())) || (settling && Instant::now() >= self.next)) {
             let raw = sheets::find(&self.reader);
             if raw != self.raw {
                 self.found = Arc::new(translate(&raw));

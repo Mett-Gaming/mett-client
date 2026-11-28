@@ -183,6 +183,8 @@ impl App {
             }
             _ => {}
         }
+        #[cfg(feature = "entwicklung")]
+        crate::dev::tick(self);
         self.want();
         self.follow();
         self.open_pending();
@@ -978,6 +980,60 @@ impl App {
         }
     }
 
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_module(&mut self, kind: Kind, on: bool) {
+        if let Some(m) = self.config.profile_mut().modules.get_mut(&kind) {
+            m.enabled = on;
+        }
+        if let Some(p) = &self.path {
+            let _ = config::save(p, &self.config);
+        }
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_switch(&mut self, name: &str, on: bool) -> Result<(), String> {
+        let c = &mut self.config;
+        *match name {
+            "chat_input" => &mut c.chat_input,
+            "chat_history" => &mut c.chat_history,
+            "chat_java" => &mut c.chat_java,
+            "hide_in_menus" => &mut c.hide_in_menus,
+            _ => return Err(format!("unbekannt: {name}")),
+        } = on;
+        if let Some(p) = &self.path {
+            let _ = config::save(p, &self.config);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_chat(&mut self, open: bool) {
+        if open {
+            self.chat_event(Event::Open { command: false });
+        } else {
+            self.close_chat();
+        }
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_report(&mut self) -> String {
+        let made = self.editor.is_none();
+        if made {
+            self.editor = Some(Editor::new(View::Full, None));
+            self.want();
+        }
+        let text = self.report();
+        if made {
+            self.editor = None;
+        }
+        format!(
+            "{text}
+im Spiel: {}, angezeigt: {}",
+            self.playing(),
+            self.shown
+        )
+    }
+
     /// Zum Weitergeben an uns: Versionen und Zustände, nichts über den Nutzer.
     fn report(&self) -> String {
         let Some(e) = &self.editor else { return String::new() };
@@ -993,6 +1049,7 @@ impl App {
             format!("Konten: {}", focus::accounts()),
             format!("Einstellungen: {}", named::report()),
             format!("Letzter Ladefehler: {}", crate::plugins::report()),
+            format!("Speichersuchen: {}", gamemem::scans::report()),
             format!("Zoom: {}, {} (Taste 0x{:02X}, umschalten {})", on(Kind::Zoom), e.zoom_state, z.key, z.toggle),
             format!("Fullbright: {}, {}", on(Kind::Fullbright), e.bright_state),
             format!("Chat: {}, Eingabe {}, Anzeige {}", on(Kind::Chat), e.chat_state, e.panel_state),

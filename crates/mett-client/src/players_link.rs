@@ -17,7 +17,7 @@ const FRESH: Duration = Duration::from_millis(200);
 const FIRST: Duration = Duration::from_secs(1);
 const SLOWEST: Duration = Duration::from_secs(60);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
-const REST: Duration = Duration::from_secs(15);
+const REST: Duration = Duration::from_secs(30);
 const PATIENT: u32 = 5;
 
 struct Shared {

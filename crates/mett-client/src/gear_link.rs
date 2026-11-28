@@ -12,10 +12,12 @@ const FIRST: Duration = Duration::from_secs(2);
 const SLOWEST: Duration = Duration::from_secs(60);
 /// So oft wird nach der Rüstung gesehen, solange keine da ist.
 const WORN: Duration = Duration::from_secs(5);
+/// So selten höchstens, wenn sich am Inventar nichts tut.
+const WORN_LONGEST: Duration = Duration::from_secs(60);
 /// Ein erster Effekt soll nicht zu lange auf sich warten lassen.
 const EFFECTS: Duration = Duration::from_secs(20);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
-const REST: Duration = Duration::from_secs(10);
+const REST: Duration = Duration::from_secs(30);
 /// Minecrafts Schnellleiste.
 const BAR: &str = "desktop_hotbar";
 /// Menüs verdecken sie nur.
@@ -134,6 +136,9 @@ struct Worker {
     effects: Pace,
     /// Letzte Suche nach der Rüstung allein.
     worn: Instant,
+    worn_wait: Duration,
+    /// Inventar beim letzten Blick, um Änderungen zu bemerken.
+    main: Vec<(String, u8)>,
 }
 
 impl Worker {
@@ -153,6 +158,8 @@ impl Worker {
             items: Pace::new(),
             effects: Pace::new(),
             worn: Instant::now(),
+            worn_wait: WORN,
+            main: vec![],
         }
     }
 
@@ -205,14 +212,22 @@ impl Worker {
                 self.items.done();
             }
             // Ohne Rüstung könnte sie inzwischen woanders liegen, etwa nach einem Rundenwechsel.
+            // Angelegt wird aus dem Inventar: Ändert es sich, lohnt sich ein Blick bald wieder, sonst immer seltener.
+            let main: Vec<(String, u8)> =
+                out.view.own.iter().flat_map(|o| &o.main).map(|s| (s.name.clone(), s.count)).collect();
+            if main != self.main {
+                self.main = main;
+                self.worn_wait = WORN;
+            }
             let bare = out.view.own.as_ref().is_some_and(|o| o.worn.is_empty());
             if bare
                 && w.playing
-                && self.worn.elapsed() >= WORN
+                && self.worn.elapsed() >= self.worn_wait
                 && let Some(k) = &self.kinds
             {
                 inventory::find_worn(r, k, &mut self.places);
                 self.worn = Instant::now();
+                self.worn_wait = (self.worn_wait * 2).min(WORN_LONGEST);
             }
             out.states[0] = match (&out.view.own, &self.kinds) {
                 (Some(_), _) => RUNNING,
