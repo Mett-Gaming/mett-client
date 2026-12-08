@@ -3,6 +3,11 @@ use crate::follow::{Follow, Where};
 use crate::width::Width;
 use mett_plugin::panel::{BACKGROUND, LIST, NAME, Order, PARENT, ROW, TEXT, Wish};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// Für die Diagnose: Schreibvorgänge (Lage, Einrückung, Hintergrund, Größe) und Schritte.
+#[unsafe(no_mangle)]
+pub static METT_PANEL: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 use windows::Win32::System::Memory::*;
 
 /// So viel eines Elements muss mindestens lesbar sein.
@@ -106,6 +111,7 @@ impl Target {
     }
 
     fn write(&self, at: u64, p: Place) {
+        METT_PANEL[0].fetch_add(1, Relaxed);
         unsafe {
             let to = (at + self.order.offsets.place) as *mut f32;
             to.write(p.0);
@@ -284,6 +290,7 @@ impl Target {
 
     /// Ein Schritt. `false`: passt nicht mehr, nie wieder anfassen.
     pub fn step(&mut self, image: (u64, u64)) -> bool {
+        METT_PANEL[1].fetch_add(1, Relaxed);
         if !self.same() || !self.place() {
             return false;
         }

@@ -273,14 +273,19 @@ fn client_alive(watched: &mut Option<(u32, HANDLE)>, pid: u32) -> bool {
 fn keep(hook: HHOOK) {
     let mut client = None;
     while !STOP.load(SeqCst) {
-        let pid = lock(&TARGET).as_ref().map(|t| t.order.client);
-        let pid = pid.or_else(|| lock(&STYLE).as_ref().map(|s| s.order.client));
+        // Jeder Anstoß unterbricht den Hauptthread des Spiels; deshalb nur, wenn es etwas zu tun gibt. Neue Aufträge
+        // stoßen selbst an. Regelmäßig nötig ist nur die Chat-Anzeige: Neue Zeilen kommen, alte blenden aus.
+        let panel = lock(&TARGET).as_ref().map(|t| t.order.client);
+        let pid = panel.or_else(|| lock(&STYLE).as_ref().map(|s| s.order.client));
         let pid = pid.or_else(|| lock(&CURSOR).as_ref().map(|c| c.order.client));
         let pid = pid.or_else(|| lock(&VALUES).iter().flatten().next().map(|v| v.order.client));
         if let Some(pid) = pid {
-            tell(!client_alive(&mut client, pid));
+            let gone = !client_alive(&mut client, pid);
+            if gone || panel.is_some() {
+                tell(gone);
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     tell(true);
     unsafe {

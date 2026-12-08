@@ -45,3 +45,10 @@ dafür noch **nicht** geändert.
 - `cargo run --release -p mett-client --example messen -- <Sekunden> <hud.dll>`: Bildzeiten, Ruckler, Rechenzeit des
   Clients, Zeichenzeit des Plugins.
 - Diagnose-Zeile „Speichersuchen“: Suchen der letzten 5 Minuten je Stelle im Code.
+
+## 🔥 Messung 08.12.2026: Lifeboat-PvP mit und ohne Mett
+- Ohne Mett (Ereignisprotokoll, 9 Minuten): 178 FPS im Mittel, 1%-Tief 111. Mit Mett (Stand von v0.5.1): 109 FPS, 1%-Tief 43.
+- Ursache, einzeln abgeschaltet in Mett-Debug: der Hilfsthread von `chatui` weckte den Hauptthread des Spiels alle 10 ms
+  per `SendMessageTimeout`, solange Chat-Anzeige oder Java-Aussehen aktiv waren (FPS 176 → 87). Jetzt nur noch bei neuem
+  Auftrag, wenn der Client verschwindet, und für die Chat-Anzeige alle 250 ms: 173–177 FPS mit Chat gegenüber 168–179 ohne.
+- Rest: das HUD-Zeichnen kostet noch etwa 10 % (158 FPS mit allem an). Nächster Schritt: Zeichnen ohne D3D11On12.

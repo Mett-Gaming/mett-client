@@ -11,11 +11,11 @@ const FRESH: Duration = Duration::from_millis(250);
 const FIRST: Duration = Duration::from_secs(2);
 const SLOWEST: Duration = Duration::from_secs(60);
 /// So oft wird nach der Rüstung gesehen, solange keine da ist.
-const WORN: Duration = Duration::from_secs(5);
+const WORN: Duration = Duration::from_secs(15);
 /// So selten höchstens, wenn sich am Inventar nichts tut.
-const WORN_LONGEST: Duration = Duration::from_secs(60);
-/// Ein erster Effekt soll nicht zu lange auf sich warten lassen.
-const EFFECTS: Duration = Duration::from_secs(20);
+const WORN_LONGEST: Duration = Duration::from_secs(120);
+/// Nach einem getrunkenen Trank lohnt sich bald eine Suche nach Effekten, aber nicht öfter als so.
+const EFFECTS: Duration = Duration::from_secs(10);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
 const REST: Duration = Duration::from_secs(30);
 /// Minecrafts Schnellleiste.
@@ -216,8 +216,17 @@ impl Worker {
             let main: Vec<(String, u8)> =
                 out.view.own.iter().flat_map(|o| &o.main).map(|s| (s.name.clone(), s.count)).collect();
             if main != self.main {
+                let potions = |m: &[(String, u8)]| -> u32 {
+                    m.iter().filter(|s| s.0.contains("potion")).map(|s| s.1 as u32).sum()
+                };
+                // Nur ein getrunkener Trank bringt neue Effekte; anderes ändert sich im Kampf ständig.
+                let drunk = potions(&main) < potions(&self.main);
                 self.main = main;
                 self.worn_wait = WORN;
+                let since = self.effects.last.map_or(EFFECTS, |t| t.elapsed());
+                if drunk && since >= EFFECTS {
+                    self.effects.next = self.effects.next.min(Instant::now() + Duration::from_secs(1));
+                }
             }
             let bare = out.view.own.as_ref().is_some_and(|o| o.worn.is_empty());
             if bare
@@ -260,7 +269,6 @@ impl Worker {
                 self.lists = inventory::effects(r);
                 out.view.effects = inventory::own_effects(r, &self.lists);
                 self.effects.done();
-                self.effects.wait = self.effects.wait.min(EFFECTS);
             }
             out.states[1] = if out.view.effects.is_some() { RUNNING } else { "keine Effekte gefunden" };
         }

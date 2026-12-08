@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 mod chat;
 mod commands;
-mod etw;
+pub mod etw;
 mod frames;
 mod hub;
 mod media;

@@ -1,6 +1,6 @@
 //! Zeichnet in die Bildpuffer einer fremden D3D12-Swapchain, unmittelbar bevor das Bild gezeigt wird.
 use crate::{Painter, target_properties};
-use hud::Draw;
+use hud::{Draw, Rect};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -24,6 +24,8 @@ pub struct Native {
     size: (u32, u32),
     /// Das fertige HUD. Neu gezeichnet wird nur, wenn sich etwas ändert; sonst wird es nur aufgelegt.
     cache: Option<ID2D1Bitmap1>,
+    /// Was zuletzt im Zwischenspeicher steht.
+    cached: Vec<Draw>,
 }
 
 impl Native {
@@ -47,6 +49,7 @@ impl Native {
                 frames: vec![],
                 size: (0, 0),
                 cache: None,
+                cached: vec![],
             };
             n.wrap()?;
             Ok(n)
@@ -98,7 +101,12 @@ impl Native {
             }
             let (kept, live) = split(items);
             if changed || self.cache.is_none() {
-                self.fill_cache(&kept)?;
+                // Nur den Bereich, der sich geändert hat; sonst würde bei jedem Tastendruck das ganze Bild neu gemalt.
+                let area = if self.cache.is_some() { dirty(&self.cached, &kept) } else { Some(None) };
+                if let Some(area) = area {
+                    self.fill_cache(&kept, area)?;
+                }
+                self.cached = kept;
             }
             let f = &self.frames[i];
             let resource = [Some(f.wrapped.clone())];
@@ -120,7 +128,8 @@ impl Native {
         }
     }
 
-    fn fill_cache(&mut self, items: &[Draw]) -> Result<()> {
+    /// `area`: nur dieser Ausschnitt, `None` alles.
+    fn fill_cache(&mut self, items: &[Draw], area: Option<Rect>) -> Result<()> {
         unsafe {
             let ctx = &self.painter.ctx;
             if self.cache.is_none() {
@@ -140,8 +149,15 @@ impl Native {
             let Some(c) = &self.cache else { return Ok(()) };
             ctx.SetTarget(c);
             ctx.BeginDraw();
+            if let Some(a) = area {
+                let clip = D2D_RECT_F { left: a.x, top: a.y, right: a.x + a.w, bottom: a.y + a.h };
+                ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
             let drawn = self.painter.items(items);
+            if area.is_some() {
+                ctx.PopAxisAlignedClip();
+            }
             let ended = ctx.EndDraw(None, None);
             ctx.SetTarget(None);
             drawn.and(ended)
@@ -153,11 +169,54 @@ impl Native {
         unsafe {
             self.painter.ctx.SetTarget(None);
             self.cache = None;
+            self.cached.clear();
             self.frames.clear();
             self.ctx11.ClearState();
             self.ctx11.Flush();
         }
     }
+}
+
+/// Fläche, die ein Befehl höchstens bemalt. `None`: unbekannt.
+fn bounds(d: &Draw) -> Option<Rect> {
+    // Kantenglättung und Umrisse reichen etwas über das Rechteck hinaus.
+    let grow = |r: &Rect, by: f32| Rect { x: r.x - by, y: r.y - by, w: r.w + 2.0 * by, h: r.h + 2.0 * by };
+    match d {
+        Draw::Box { rect, .. } | Draw::Icon { rect, .. } => Some(grow(rect, 2.0)),
+        Draw::Outline { rect, width, .. } => Some(grow(rect, width + 2.0)),
+        // Text darf etwas über sein Feld hinausragen.
+        Draw::Text { rect, size, .. } => Some(grow(rect, size / 2.0 + 2.0)),
+        Draw::Line { from, to, width, .. } => {
+            let (x, y) = (from.0.min(to.0), from.1.min(to.1));
+            let r = Rect { x, y, w: (from.0 - to.0).abs(), h: (from.1 - to.1).abs() };
+            Some(grow(&r, width + 2.0))
+        }
+        Draw::Game { .. } | Draw::Invert(_) => None,
+    }
+}
+
+/// Bereich, der neu gemalt werden muss. `None`: nichts, `Some(None)`: alles.
+fn dirty(old: &[Draw], new: &[Draw]) -> Option<Option<Rect>> {
+    if old.len() != new.len() {
+        return Some(None);
+    }
+    let mut area: Option<Rect> = None;
+    for (a, b) in old.iter().zip(new) {
+        if a == b {
+            continue;
+        }
+        let (Some(ra), Some(rb)) = (bounds(a), bounds(b)) else { return Some(None) };
+        for r in [ra, rb] {
+            area = Some(match area {
+                None => r,
+                Some(u) => {
+                    let (x, y) = (u.x.min(r.x), u.y.min(r.y));
+                    Rect { x, y, w: (u.x + u.w).max(r.x + r.w) - x, h: (u.y + u.h).max(r.y + r.h) - y }
+                }
+            });
+        }
+    }
+    area.map(Some)
 }
 
 /// Was sich vorbereiten lässt, und die Abschnitte, die das Bild darunter umkehren.
@@ -179,7 +238,25 @@ fn split(items: &[Draw]) -> (Vec<Draw>, Vec<Draw>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hud::Rect;
+
+    #[test]
+    fn nur_der_geaenderte_bereich() {
+        let b = |x: f32| Draw::Box { rect: Rect { x, y: 0.0, w: 10.0, h: 10.0 }, radius: 0.0, color: [1.0; 4] };
+        let old = [b(0.0), b(100.0)];
+        assert_eq!(dirty(&old, &old), None);
+        let area = dirty(&old, &[b(0.0), b(120.0)]).unwrap().unwrap();
+        assert!(area.x <= 98.0 && area.x + area.w >= 132.0 && area.x > 10.0);
+        // Andere Anzahl oder Text des Spiels: alles.
+        assert_eq!(dirty(&old, &[b(0.0)]), Some(None));
+        let game = Draw::Game { x: 0.0, y: 0.0, unit: 1.0, color: [1.0; 4], text: "a".into() };
+        assert_eq!(
+            dirty(
+                &[b(0.0), game.clone()],
+                &[b(0.0), Draw::Game { x: 0.0, y: 0.0, unit: 1.0, color: [1.0; 4], text: "b".into() }]
+            ),
+            Some(None)
+        );
+    }
 
     #[test]
     fn umkehren_bleibt_im_bild() {
