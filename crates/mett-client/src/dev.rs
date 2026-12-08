@@ -70,6 +70,15 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
             app.dev_chat(on(w.next())?);
             Ok("ok".into())
         }
+        // Testnachricht, nur in Mett-Debug benutzen.
+        Some("senden") => {
+            let text = line.trim_start().strip_prefix("senden").unwrap_or_default().trim();
+            if text.is_empty() || text.starts_with('/') {
+                return Err("nur Text, keine Befehle".into());
+            }
+            app.dev_send(text.into())?;
+            Ok("ok".into())
+        }
         Some("diagnose") => Ok(app.dev_report()),
         // Holt Minecraft nach vorn, ohne etwas zu tun.
         Some("vorne") => link("minecraft:"),

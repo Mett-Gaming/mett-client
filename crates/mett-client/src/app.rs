@@ -1006,6 +1006,14 @@ impl App {
         Ok(())
     }
 
+    /// Wie Enter im Mett-Chat. Nur für Testnachrichten in der eigenen Testwelt.
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_send(&mut self, text: String) -> Result<(), String> {
+        // Wartende Nachrichten suchen das Modell auch, solange Minecraft nicht vorne ist.
+        self.link.as_ref().ok_or("Chat-Verbindung fehlt")?.send(text);
+        Ok(())
+    }
+
     #[cfg(feature = "entwicklung")]
     pub fn dev_chat(&mut self, open: bool) {
         if open {
