@@ -23,8 +23,8 @@ pub struct Values {
 }
 
 /// Namen im Datenbereich des Programms. Gilt für den laufenden Prozess.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Names([u64; 4]);
+#[derive(Clone, Debug, PartialEq)]
+pub struct Names([Vec<u64>; 4]);
 
 /// Die eigenen Werte: je Wert Adresse und Beschreibung, dazu die Stelle der Zahl.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,8 +56,38 @@ pub fn names(r: &Reader, base: u64, image: &[u8]) -> Option<Names> {
         }
         out
     });
-    objects(&texts.into_iter().collect(), base, image)
+    let texts: HashMap<u64, usize> = texts.into_iter().collect();
+    // Bis 1.26.65 lagen die Namensobjekte im Programm, seit 1.26.70 im Arbeitsspeicher.
+    if let Some(n) = objects(&texts, base, image) {
+        return Some(n);
+    }
+    let found = r.scan(&|at, b| {
+        let words = b.as_chunks::<8>().0;
+        let mut out = vec![];
+        for (i, w) in words.iter().enumerate() {
+            let Some(k) = texts.get(&u64::from_le_bytes(*w)) else { continue };
+            if words.get(i + 2).is_some_and(|l| u64::from_le_bytes(*l) == NAMES[*k].len() as u64) {
+                out.push(((at + i * 8) as u64, *k));
+            }
+        }
+        out
+    });
+    names_from(found)
 }
+
+/// Namensobjekte je Name: aus dem Programm genau eines, aus dem Arbeitsspeicher wenige.
+fn names_from(found: Vec<(u64, usize)>) -> Option<Names> {
+    let mut all: [Vec<u64>; 4] = Default::default();
+    found.into_iter().for_each(|(at, k)| all[k].push(at));
+    all.iter_mut().for_each(|v| {
+        v.sort_unstable();
+        v.dedup();
+    });
+    all.iter().all(|v| (1..=MOST_COPIES).contains(&v.len())).then_some(Names(all))
+}
+
+/// Mehr Kopien eines Namens wären keine Namensobjekte mehr.
+const MOST_COPIES: usize = 4;
 
 fn objects(texts: &HashMap<u64, usize>, base: u64, image: &[u8]) -> Option<Names> {
     let words = image.as_chunks::<8>().0;
@@ -69,8 +99,7 @@ fn objects(texts: &HashMap<u64, usize>, base: u64, image: &[u8]) -> Option<Names
             found[*k].push(base + i as u64 * 8);
         }
     }
-    let one = |k: usize| if let [x] = found[k][..] { Some(x) } else { None };
-    Some(Names([one(0)?, one(1)?, one(2)?, one(3)?]))
+    found.iter().all(|v| v.len() == 1).then_some(Names(found))
 }
 
 /// Alle Stellen mit zwei Dreiern (Grenzen und Zahl dazwischen) hintereinander: Vorgabe und Stand, beide von 0 bis zur
@@ -91,12 +120,17 @@ pub type Block = [(u64, u64); 4];
 /// Alle Blöcke mit diesen Werten. Durchsucht den ganzen Speicher, also selten aufrufen.
 pub fn blocks(r: &Reader, n: &Names) -> Vec<Block> {
     let wanted: HashMap<u64, (usize, u64)> =
-        HEADS.iter().flat_map(|d| (0..4).map(move |k| (k, *d))).map(|(k, d)| (n.0[k] - d, (k, d))).collect();
+        HEADS.iter().flat_map(|d| (0..4).flat_map(move |k| n.0[k].iter().map(move |at| (at - d, (k, *d))))).collect();
     let spots = r.scan(&|at, b| {
         let words = b.as_chunks::<8>().0.iter().enumerate();
-        words.filter_map(|(i, w)| Some(((at + i * 8) as u64, *wanted.get(&u64::from_le_bytes(*w))?))).collect()
+        let hit = |(i, w): (usize, &[u8; 8])| {
+            let v = u64::from_le_bytes(*w);
+            let (k, d) = *wanted.get(&v)?;
+            Some(((at + i * 8) as u64, (k, d, v)))
+        };
+        words.filter_map(hit).collect()
     });
-    group(n, &spots)
+    group(&spots)
 }
 
 /// Der eigene unter den Blöcken; liest nur sie.
@@ -104,21 +138,22 @@ pub fn find(r: &Reader, blocks: &[Block]) -> Option<Own> {
     own(&|at, out| r.read(at as usize, out).is_ok(), blocks)
 }
 
-fn group(n: &Names, spots: &[(u64, (usize, u64))]) -> Vec<Block> {
-    let mut by: HashMap<(usize, u64), Vec<u64>> = HashMap::new();
-    spots.iter().for_each(|(at, key)| by.entry(*key).or_default().push(*at));
+/// `spots`: Stelle, dann Name, Abstand und der Verweis, der dort steht.
+fn group(spots: &[(u64, (usize, u64, u64))]) -> Vec<Block> {
+    let mut by: HashMap<(usize, u64), Vec<(u64, u64)>> = HashMap::new();
+    spots.iter().for_each(|(at, (k, d, v))| by.entry((*k, *d)).or_default().push((*at, *v)));
     by.values_mut().for_each(|v| v.sort_unstable());
     // Zu jedem Hunger die anderen Werte desselben Wesens.
     let mut blocks = vec![];
     for d in HEADS {
-        for at in by.get(&(0, d)).into_iter().flatten() {
+        for (at, v) in by.get(&(0, d)).into_iter().flatten() {
             let near = |k: usize| {
-                let mut it = by.get(&(k, d))?.iter().filter(|o| o.abs_diff(*at) < NEAR);
+                let mut it = by.get(&(k, d))?.iter().filter(|o| o.0.abs_diff(*at) < NEAR);
                 let first = *it.next()?;
-                it.next().is_none().then_some((first, n.0[k] - d))
+                it.next().is_none().then_some(first)
             };
             if let (Some(s), Some(e), Some(h)) = (near(1), near(2), near(3)) {
-                blocks.push([(*at, n.0[0] - d), s, e, h]);
+                blocks.push([(*at, *v), s, e, h]);
             }
         }
     }
@@ -173,12 +208,12 @@ impl Own {
 mod tests {
     use super::*;
 
-    const N: Names = Names([0x7000_0010, 0x7000_0110, 0x7000_0210, 0x7000_0310]);
+    const N: [u64; 4] = [0x7000_0010, 0x7000_0110, 0x7000_0210, 0x7000_0310];
     const STEP: u64 = 0x88;
 
     struct Game {
         mem: HashMap<u64, Vec<u8>>,
-        spots: Vec<(u64, (usize, u64))>,
+        spots: Vec<(u64, (usize, u64, u64))>,
     }
 
     impl Game {
@@ -191,14 +226,14 @@ mod tests {
             for (k, v) in now.into_iter().enumerate() {
                 let at = at + k as u64 * STEP;
                 let mut b = vec![0u8; SPAN];
-                b[..8].copy_from_slice(&(N.0[k] - 16).to_le_bytes());
+                b[..8].copy_from_slice(&(N[k] - 16).to_le_bytes());
                 let default = [20.0f32, 5.0, 0.0, 20.0][k];
                 let most = [20.0f32, 20.0, 5.0, 20.0][k];
                 for (o, f) in [(0x64, most), (0x68, default), (0x70, most), (0x74, v)] {
                     b[o..o + 4].copy_from_slice(&f.to_le_bytes());
                 }
                 self.mem.insert(at, b);
-                self.spots.push((at, (k, 16)));
+                self.spots.push((at, (k, 16, N[k] - 16)));
             }
         }
 
@@ -208,7 +243,7 @@ mod tests {
                 out.copy_from_slice(b);
                 true
             };
-            own(&read, &group(&N, &self.spots))?.values(&read)
+            own(&read, &group(&self.spots))?.values(&read)
         }
     }
 
@@ -251,7 +286,7 @@ mod tests {
                 out.copy_from_slice(b);
                 true
             };
-            own(&read, &group(&N, &g.spots)).unwrap()
+            own(&read, &group(&g.spots)).unwrap()
         };
         g.mem.get_mut(&0x10_0000).unwrap()[0] ^= 1;
         let read = |at: u64, out: &mut [u8]| {
@@ -271,8 +306,15 @@ mod tests {
             m[at + 16..at + 24].copy_from_slice(&NAMES[k].len().to_le_bytes());
         };
         (0..4).for_each(|k| put(&mut image, 0x40 + k * 0x40, k));
-        assert_eq!(objects(&texts, 0x1000, &image), Some(Names([0x1040, 0x1080, 0x10C0, 0x1100])));
+        let one = |v: u64| vec![v];
+        assert_eq!(objects(&texts, 0x1000, &image), Some(Names([one(0x1040), one(0x1080), one(0x10C0), one(0x1100)])));
         put(&mut image, 0x300, 2);
         assert_eq!(objects(&texts, 0x1000, &image), None);
+        // Im Arbeitsspeicher (seit 1.26.70) sind wenige Kopien erlaubt, aber jeder Name muss da sein.
+        let found =
+            |n: usize| (0..4).flat_map(move |k| (0..n).map(move |c| (0x9000 + c as u64 * 0x1000 + k as u64 * 8, k)));
+        assert!(names_from(found(2).collect()).is_some_and(|n| n.0.iter().all(|v| v.len() == 2)));
+        assert_eq!(names_from(found(5).collect()), None);
+        assert_eq!(names_from(found(1).filter(|f| f.1 != 3).collect()), None);
     }
 }

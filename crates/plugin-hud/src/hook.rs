@@ -45,6 +45,19 @@ struct Slot {
     old: AtomicUsize,
 }
 
+/// Die ersten Bytes unserer Funktionen beim Einhängen. Andere Programme (etwa die Spielaufnahme von OBS) hängen sich
+/// mitunter in unsere Funktion selbst, weil sie sie in der Tabelle finden. Dann darf unser Code nie verschwinden.
+static PROLOGUES: std::sync::Mutex<Vec<(usize, [u8; 16])>> = std::sync::Mutex::new(Vec::new());
+
+fn prologue(f: usize) -> [u8; 16] {
+    unsafe { std::ptr::read_unaligned(f as *const [u8; 16]) }
+}
+
+/// Hat jemand unsere Funktionen verändert?
+fn patched() -> bool {
+    PROLOGUES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(f, before)| prologue(*f) != *before)
+}
+
 static SLOTS: [Slot; 4] = [const { Slot { at: AtomicUsize::new(0), old: AtomicUsize::new(0) } }; 4];
 const PRESENT: usize = 0;
 const PRESENT1: usize = 1;
@@ -243,6 +256,7 @@ impl Probe {
             (SC0 + offset_of!(IDXGISwapChain_Vtbl, ResizeBuffers), resize as *const () as usize),
             (offset_of!(V, ResizeBuffers1), resize1 as *const () as usize),
         ];
+        *PROLOGUES.lock().unwrap_or_else(|e| e.into_inner()) = table.iter().map(|(_, f)| (*f, prologue(*f))).collect();
         for (slot, (offset, new)) in SLOTS.iter().zip(table) {
             let at = self.vtable + offset;
             // Erst merken, dann tauschen: Der Hook darf nie ohne Original laufen.
@@ -270,6 +284,10 @@ fn write(at: usize, value: usize) -> Result<()> {
 /// `false`: Jemand hat sich nach uns eingehängt oder ein Aufruf läuft noch. Dann muss die DLL geladen bleiben.
 pub fn uninstall() -> bool {
     ACTIVE.store(false, SeqCst);
+    // Hängt jemand in unserem Code, bleibt alles, wie es ist: Wir reichen nur noch durch, die DLL bleibt geladen.
+    if patched() {
+        return false;
+    }
     let ours = [
         present as *const () as usize,
         present1 as *const () as usize,
@@ -309,5 +327,26 @@ pub fn is_game(swap: &IDXGISwapChain3) -> bool {
         let n = GetClassNameW(h, &mut name) as usize;
         let visible: BOOL = IsWindowVisible(h);
         visible.as_bool() && String::from_utf16_lossy(&name[..n]) == "Bedrock"
+    }
+}
+
+#[cfg(test)]
+mod prologue_tests {
+    use super::*;
+
+    #[inline(never)]
+    extern "system" fn target() -> u32 {
+        7
+    }
+
+    #[test]
+    fn fremder_haken_wird_bemerkt() {
+        let f = target as *const () as usize;
+        *PROLOGUES.lock().unwrap() = vec![(f, prologue(f))];
+        assert!(!patched());
+        PROLOGUES.lock().unwrap()[0].1[0] ^= 0xFF;
+        assert!(patched());
+        PROLOGUES.lock().unwrap().clear();
+        assert_eq!(target(), 7);
     }
 }

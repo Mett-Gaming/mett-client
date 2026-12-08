@@ -21,6 +21,8 @@ const BAR: &str = "hunger_rend";
 const FRESH: Duration = Duration::from_millis(100);
 const FIRST: Duration = Duration::from_secs(1);
 const SLOWEST: Duration = Duration::from_secs(60);
+/// Finden sich die Namen, aber nie Werte dazu, passt der Aufbau nicht zu dieser Spielversion: dann bis zum Neustart nicht mehr suchen.
+const GIVE_UP: u32 = 5;
 /// Menüs verdecken die Leiste nur; erst wenn sie beim Spielen so lange fehlt, gilt sie als weg.
 const GONE: Duration = Duration::from_secs(3);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
@@ -86,6 +88,8 @@ struct Worker {
     looked: Instant,
     /// Letzte Suche.
     searched: Option<Instant>,
+    /// Suchen, bei denen es Namen, aber keine Werte gab.
+    misses: u32,
     /// Die Leiste war zuletzt zu sehen, oder es wurde nicht gespielt.
     seen: Instant,
     own: Option<Own>,
@@ -103,6 +107,7 @@ impl Worker {
             blocks: vec![],
             looked: Instant::now(),
             searched: None,
+            misses: 0,
             seen: Instant::now(),
             own: None,
             bar: None,
@@ -120,6 +125,7 @@ impl Worker {
                         (self.game, self.own, self.bar) = (None, None, None);
                         self.blocks.clear();
                         self.searched = None;
+                        self.misses = 0;
                     }
                     if w.is_some_and(|w| w.1) && !self.want.is_some_and(|w| w.1) {
                         self.wait = FIRST;
@@ -166,9 +172,10 @@ impl Worker {
             {
                 g.layout = uitree::layout(&g.reader, &range);
             }
-            if let Some(n) = g.names.filter(|_| self.own.is_none()) {
-                self.blocks = attributes::blocks(&g.reader, &n);
+            if let Some(n) = g.names.as_ref().filter(|_| self.own.is_none() && self.misses < GIVE_UP) {
+                self.blocks = attributes::blocks(&g.reader, n);
                 self.own = attributes::find(&g.reader, &self.blocks);
+                self.misses = if self.blocks.is_empty() { self.misses + 1 } else { 0 };
             }
             if let Some(l) = g.layout.filter(|_| self.bar.is_none()) {
                 self.bar = uitree::spot(&g.reader, &l, BAR);
@@ -181,6 +188,7 @@ impl Worker {
             (Some(values), Some((x, y, height))) => {
                 ("läuft", Some(View { values, right: x / height, top: y / height, unit: 1.0 / height }))
             }
+            (None, _) if self.misses >= GIVE_UP => ("passt nicht zu dieser Spielversion", None),
             (None, _) if g.names.is_none() => ("eigene Werte werden gesucht", None),
             // Vorher sehen alle Werte aus wie bei anderen Spielern.
             (None, _) => ("wartet, bis sich Hunger oder Sättigung ändert", None),

@@ -7,8 +7,9 @@ use std::ops::Range;
 
 type Read<'a> = &'a (dyn Fn(u64, &mut [u8]) -> bool + Sync);
 
-/// Abstand zwischen kurzem und vollem Namen einer Art, und wie weit vorher sie höchstens anfängt.
-const PAIR: usize = 0x50;
+/// Möglicher Abstand zwischen kurzem und vollem Namen einer Art (1.26.65: 0x50, 1.26.70: 0x58); der häufigste gilt.
+const PAIRS: std::ops::RangeInclusive<usize> = 0x40..=0x80;
+/// Wie weit vor den Namen eine Art höchstens anfängt.
 const REACH: u64 = 0x200;
 /// In einem Stapel: Zusatz, Anzahl, Nummer des Servers. Jede Reihe wird damit auf Plausibilität geprüft.
 const EXTRA: usize = 0x10;
@@ -86,28 +87,38 @@ pub struct Kinds {
 }
 
 pub fn kinds(r: &Reader, image: &Range<u64>) -> Option<Kinds> {
+    kinds_traced(r, image, &mut String::new())
+}
+
+/// Wie `kinds`, mit Anzahlen je Stufe in `trace` (nur für die Diagnose).
+pub fn kinds_traced(r: &Reader, image: &Range<u64>, trace: &mut String) -> Option<Kinds> {
     let read: Read = &|at, out| r.read(at as usize, out).is_ok();
     // 1. Namenspaare.
-    let pairs: HashMap<u64, String> = r
-        .scan(&|at, b| {
-            let mut out = vec![];
-            for i in (0..b.len().saturating_sub(PAIR + 48)).step_by(8) {
-                if long(b, i + PAIR) < 1 << 40
-                    || !(1..80).contains(&long(b, i + 24))
-                    || !(1..80).contains(&long(b, i + PAIR + 24))
-                {
+    let found: Vec<(u64, usize, String)> = r.scan(&|at, b| {
+        let mut out = vec![];
+        for i in (0..b.len().saturating_sub(PAIRS.end() + 48)).step_by(8) {
+            if !(1..80).contains(&long(b, i + 24)) || long(b, i) < 1 << 40 {
+                continue;
+            }
+            let Some(short) = hashed(read, b, i) else { continue };
+            for gap in PAIRS.step_by(8) {
+                if long(b, i + gap) < 1 << 40 || !(1..80).contains(&long(b, i + gap + 24)) {
                     continue;
                 }
-                let Some(full) = hashed(read, b, i + PAIR) else { continue };
-                let Some(short) = hashed(read, b, i) else { continue };
+                let Some(full) = hashed(read, b, i + gap) else { continue };
                 if full.ends_with(&short) && full.len() > short.len() && full.contains(&b':') {
-                    out.push(((at + i) as u64, String::from_utf8_lossy(&full).into_owned()));
+                    out.push(((at + i) as u64, gap, String::from_utf8_lossy(&full).into_owned()));
                 }
             }
-            out
-        })
-        .into_iter()
-        .collect();
+        }
+        out
+    });
+    // Der Abstand, den fast alle Arten haben.
+    let mut gaps: HashMap<usize, usize> = HashMap::new();
+    found.iter().for_each(|f| *gaps.entry(f.1).or_default() += 1);
+    let gap = gaps.iter().max_by_key(|g| *g.1).map(|g| *g.0);
+    let pairs: HashMap<u64, String> = found.into_iter().filter(|f| Some(f.1) == gap).map(|f| (f.0, f.2)).collect();
+    *trace = format!("Namenspaare {} (Abstand {gap:x?})", pairs.len());
     let mut starts: Vec<u64> = pairs.keys().copied().collect();
     starts.sort_unstable();
     // 2. Wer zeigt kurz davor? Der häufigste Abstand ist der Anfang der Art.
@@ -125,6 +136,7 @@ pub fn kinds(r: &Reader, image: &Range<u64>) -> Option<Kinds> {
     for (_, v, pair) in &near {
         votes.entry(pair - v).or_default().insert(*pair);
     }
+    *trace += &format!(", Verweise {}, Abstände {}", near.len(), votes.len());
     let in_image = |at: u64| word(read, at).is_some_and(|t| image.contains(&t));
     let (delta, _) = votes
         .iter()
@@ -142,6 +154,7 @@ pub fn kinds(r: &Reader, image: &Range<u64>) -> Option<Kinds> {
         })
         .collect()
     });
+    *trace += &format!(", Arten {}, Stapel {}", refs.len(), stacks.len());
     let mut by: HashMap<u64, Vec<u64>> = HashMap::new();
     stacks.iter().for_each(|(at, t)| by.entry(*t).or_default().push(*at));
     let mut fits = vec![];
@@ -156,6 +169,7 @@ pub fn kinds(r: &Reader, image: &Range<u64>) -> Option<Kinds> {
             }
         }
     }
+    *trace += &format!(", Klassen {}, Reihen {}", by.values().filter(|v| v.len() >= ENOUGH).count(), fits.len());
     fits.sort_unstable();
     let (_, table, step) = fits.pop()?;
     Some(Kinds { refs, table, step })
