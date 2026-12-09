@@ -2,13 +2,15 @@
 
 - Sprache: Deutsch. Einträge beginnen mit einem passenden Emoji.
 - **Updates von Bedrock dürfen nur die betroffene Funktion treffen.**
-  - **Nichts mehr als Overlay** (Entscheidung des Nutzers, `docs/nativ.md`): Anzeige, Menü und Chat laufen als Plugins im Spiel. Zeichnen und Eingaben hängen nur an Windows-Schnittstellen (DXGI, Fensternachrichten), nicht an Spieladressen. Der Client entscheidet, das HUD-Plugin zeigt an und meldet Eingaben; ohne Lebenszeichen des Clients gibt es alles frei.
+  - **Nichts mehr als Overlay** (Entscheidung des Nutzers, `docs/nativ.md`): Anzeige, Menü und Chat laufen als Plugins im Spiel. Der Client entscheidet, das HUD-Plugin zeigt an und meldet Eingaben; ohne Lebenszeichen des Clients gibt es alles frei.
+  - **Plugins dürfen Spieldaten im Spiel lesen und Spielfunktionen einhängen** (Entscheidung des Nutzers, 09.12.2026), damit Mett so schnell wird wie andere Clients. Fundstellen kommen weiter über Namen oder Muster in `compat`, gelten nur für den laufenden Prozess und werden vor jedem Lesen geprüft; passt etwas nicht, fällt nur diese Funktion aus.
   - Jede versionsabhängige Funktion hat eigene Muster in `compat`, wird bei jedem Spielstart geprüft und fällt einzeln aus.
-  - **Einstieg immer über Namen, die im laufenden Spiel lesbar sind** (Klassennamen, Knopfkennungen), nie über feste Adressen oder Abstände im Programm. Adressen gelten nur für den laufenden Prozess und werden nicht gespeichert. Laufende Nummern in Namen (`lambda_73`) zählen nicht als Name.
+  - **Einstieg über Namen, die im laufenden Spiel lesbar sind** (Klassennamen, Knopfkennungen), nie über feste Adressen. Adressen gelten nur für den laufenden Prozess und werden nicht gespeichert. Laufende Nummern in Namen (`lambda_73`) zählen nicht als Name.
+  - **Feste Wege erlaubt** (Entscheidung des Nutzers, 09.12.2026): Von der Spielinstanz aus dürfen feste Abstände zu den Daten eines Moduls führen (`compat::paths`), je Spielversion bestimmt. Was am Ende des Wegs liegt, wird weiter über Namen oder Form geprüft; bricht ein Weg nach einem Update, fällt nur dieses Modul aus.
   - Nicht eindeutig gefunden heißt aus. Nie raten, nie alte Adressen weiterbenutzen.
   - Im Menü steht je Funktion, ob sie läuft und warum nicht.
 - **Alles von Mett nur beim Start über den Mett Launcher** (`--launcher`): HUD, Knöpfe, Pack, Link, Mini-Modul. Kein Autostart, nichts bleibt nach dem Spiel zurück; nur Einstellungen bleiben. `--dev` ist für die Entwicklung und installiert nichts.
-- `gamemem` ist der einzige Ort mit Prozesszugriff und liest nur.
+- Von außen liest nur `gamemem`, und nur lesend; im Spiel lesen und einhängen dürfen die Plugins (siehe oben).
 - Loader nach Vorbild SKSE (`docs/loader.md`): Kern ohne Hooks, jede Funktion ein eigenes Plugin, erst fragen, dann laden. Plugins nur aus dem eigenen Ordner. Auf Wunsch des Nutzers (25.11.2026) werden `hud`, `chat`, `chatui` und `zoom` beim Start über den Launcher immer geladen und dort nur an- und ausgeschaltet; ausgeschaltet ändern sie nichts am Spiel.
 - Nur `mett-inject` schreibt in fremde Prozesse (Kern laden, Plugins starten und stoppen).
 - Plugins: jede Funktion einzeln abschaltbar. HUD und Menü gehören zum Umfang; Eingriffe ins Spiel darüber hinaus sind standardmäßig aus. Umfang dieser Eingriffe: Bildschirmerkennung, Zoom, Crosshair ausblenden, Fullbright, eigene Größe der Schnellleiste und der Mett-Chat (empfangen, senden, Vanilla-Chat ausblenden). Der Chat kam auf ausdrücklichen Wunsch dazu; die frühere Grenze von 4 Hooks gilt für ihn nicht. Mehr nur nach Rückfrage.

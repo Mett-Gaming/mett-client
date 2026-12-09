@@ -81,6 +81,11 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
             app.dev_send(text.into())?;
             Ok("ok".into())
         }
+        // So tun, als würde gespielt, auch im Hintergrund.
+        Some("spielen") => {
+            app.dev_playing(on(w.next())?);
+            Ok("ok".into())
+        }
         Some("f3") => {
             app.dev_debug(on(w.next())?);
             Ok("ok".into())
@@ -91,6 +96,7 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
         // Stand der eigenen Figur und des Platzes im Hauptmenü.
         Some("figur") => Ok(app.dev_body()),
         Some("diagnose") => Ok(app.dev_report()),
+        Some("stand") => Ok(app.dev_states()),
         // Holt Minecraft nach vorn, ohne etwas zu tun.
         Some("vorne") => link("minecraft:"),
         Some("welt") => {

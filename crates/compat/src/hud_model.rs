@@ -56,8 +56,13 @@ fn by_ctor(i: &Image) -> Option<Vec<usize>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Die ersten sechs Einträge zeigen in den Code. Fangstellen des Ankers zeigen aus dem Programm heraus; liest der Client
+/// die Tabelle, während sie liegen, darf deshalb ein Teil der Einträge außerhalb liegen, aber keiner woanders im Programm.
 fn is_table(i: &Image, t: usize) -> bool {
-    i.rdata.contains(&t) && (0..6).all(|k| i.pointer(t + k * 8).is_some_and(|p| i.text.contains(&p)))
+    let entries: Vec<Option<usize>> = (0..6).map(|k| i.pointer(t + k * 8)).collect();
+    let code = entries.iter().filter(|p| p.is_some_and(|p| i.text.contains(&p))).count();
+    let elsewhere = entries.iter().any(|p| p.is_some_and(|p| !i.text.contains(&p)));
+    i.rdata.contains(&t) && code >= 3 && !elsewhere && i.u32(t).is_some()
 }
 
 #[cfg(test)]

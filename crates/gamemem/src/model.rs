@@ -41,6 +41,18 @@ pub fn find(r: &Reader, tables: &HashSet<u64>, offset: usize, image: &Range<u64>
     found.iter().all(|f| f.model == first.model).then_some(first)
 }
 
+/// Ein Controller, den der Anker gesehen hat: Tabelle und Modell müssen passen.
+pub fn at(r: &Reader, tables: &HashSet<u64>, controller: u64, offset: usize, image: &Range<u64>) -> Option<Found> {
+    let table = word(r, controller).filter(|t| tables.contains(t))?;
+    let model = word(r, controller + offset as u64).filter(|m| valid(r, *m, image))?;
+    Some(Found { controller, table, offset: offset as u64, model })
+}
+
+/// Die Spielinstanz, auf die das Modell zeigt: ihre Tabelle liegt im Programm.
+pub fn client(r: &Reader, model: u64, image: &Range<u64>) -> Option<u64> {
+    word(r, model + 0x58).filter(|c| word(r, *c).is_some_and(|t| image.contains(&t)))
+}
+
 /// Form des Modells, wie sie der Sende-Code voraussetzt.
 pub fn valid(r: &Reader, model: u64, image: &Range<u64>) -> bool {
     let is = |p: Option<u64>| p.is_some_and(|v| image.contains(&v));

@@ -2,6 +2,8 @@
 
 Vorgabe: „Generell NICHTS mehr via Overlay.“ Anzeige, Menü und Chat laufen künftig als Plugins im Spiel. Das alte Overlay-Fenster ist entfernt.
 
+**Nachtrag 09.12.2026 (Entscheidung des Nutzers):** Die Grenze „nur Windows-Schnittstellen, keine Spieladressen in Plugins“ fällt. Grund: Von außen muss Mett den ganzen Speicher durchsuchen, und Werte für die Welt (Kamera, Position) kommen ein, zwei Bilder zu spät. Plugins dürfen jetzt Spieldaten im Spiel lesen und Spielfunktionen einhängen. Einstieg weiter über Namen oder Muster, je Funktion geprüft, bei Unstimmigkeit aus. Kein Umgehen von Schutzmechanismen, keine Daten anderer Spieler, keine simulierten Eingaben.
+
 ## Wie die Bildausgabe gefunden wird
 Eine eigene Probe-Swapchain verrät die Tabelle von `IDXGISwapChain3` in Windows. Darin werden `Present`, `Present1`, `ResizeBuffers` und `ResizeBuffers1` getauscht. Keine Adressen aus Minecraft, kein veränderter Spielcode. Die Warteschlange des Spiels wird an derselben Stelle gelesen, an der sie bei der Probe liegt, und geprüft (Tabelle, Gerät, Typ). Passt etwas nicht, wird nichts gezeichnet.
 

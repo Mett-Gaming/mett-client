@@ -1,5 +1,6 @@
 //! Verbindung zum Chat-Plugin: sucht die Sendestelle über Namen, lädt das Plugin und reicht abgeschickte Nachrichten
-//! weiter. Läuft in einem eigenen Thread, damit die Anzeige nie wartet.
+//! weiter. Legt dabei den Anker: Das Plugin fängt den HUD-Controller ein, und Spielinstanz und Controller werden die
+//! Wurzeln, von denen aus alle Module ihre Daten finden. Läuft in einem eigenen Thread, damit die Anzeige nie wartet.
 use crate::plugins::Plugins;
 use gamemem::Reader;
 use gamemem::model::{self, Found};
@@ -101,6 +102,13 @@ impl Drop for ChatLink {
     }
 }
 
+/// Stand des Ankers für die Diagnose.
+static ANCHOR: Mutex<String> = Mutex::new(String::new());
+
+pub fn anchor_report() -> String {
+    ANCHOR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Je Spielstart einmal aus dem laufenden Abbild gelesen.
 struct Game {
     reader: Reader,
@@ -109,6 +117,8 @@ struct Game {
     chat: u64,
     command: Option<u64>,
     offset: usize,
+    /// Fangstellen im Spiel gelegt.
+    anchored: bool,
 }
 
 /// So lange darf eine abgeschickte Nachricht auf die Suche warten; danach wird sie nie nachgeholt.
@@ -193,6 +203,10 @@ impl Worker {
         if self.game.is_none() {
             self.prepare(pid);
         }
+        if self.game.is_some() && self.target.is_none() {
+            // Wurzeln auch im Hauptmenü und ohne eigene Eingabe; der Anker kostet nichts.
+            self.anchored(pid);
+        }
         let Some(g) = &self.game else { return };
         if let Some(t) = &self.target {
             if t.alive(&g.reader, &g.range) {
@@ -222,7 +236,10 @@ impl Worker {
             return;
         }
         match analyse(pid).and_then(|g| self.plugins.load(pid, PLUGIN).map(|_| g)) {
-            Ok(g) => self.game = Some(g),
+            Ok(mut g) => {
+                g.anchored = self.anchor(pid, &g);
+                self.game = Some(g);
+            }
             Err(why) => {
                 self.tries += 1;
                 self.analyse_at = Instant::now() + Duration::from_secs(5);
@@ -234,10 +251,51 @@ impl Worker {
         }
     }
 
+    /// Fangstellen in die Tabellen des HUD-Controllers legen.
+    fn anchor(&self, pid: u32, g: &Game) -> bool {
+        let Some(dll) = self.plugins.path(PLUGIN) else { return false };
+        let text: Vec<String> = g.tables.iter().map(|t| format!("{t:x}")).collect();
+        let n = mett_inject::call_export_text(pid, &dll, s!("mett_chat_anchor"), &text.join(" "));
+        *ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = format!("gelegt: {n:?}");
+        n.is_ok_and(|n| n > 0)
+    }
+
+    /// Der HUD-Controller, den der Anker zuletzt gesehen hat, mit gültigem Modell. Setzt die Wurzeln für alle Suchen.
+    fn anchored(&self, pid: u32) -> Option<Found> {
+        let g = self.game.as_ref().filter(|g| g.anchored)?;
+        let dll = self.plugins.path(PLUGIN)?;
+        let mut b = [0u8; 64 * 8];
+        mett_inject::read_export(pid, &dll, s!("METT_ANCHOR"), &mut b).ok()?;
+        let seen: Vec<u64> =
+            b.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).filter(|c| *c > 0x10000).collect();
+        let found = seen.iter().filter_map(|c| model::at(&g.reader, &g.tables, *c, g.offset, &g.range)).next();
+        let client = found.and_then(|f| model::client(&g.reader, f.model, &g.range));
+        *ANCHOR.lock().unwrap_or_else(|e| e.into_inner()) = format!(
+            "{} Tabellen, {} Objekte gesehen, Controller {:x?}, Spielinstanz {client:x?}",
+            g.tables.len(),
+            seen.len(),
+            found.map(|f| f.controller)
+        );
+        // Wurzeln: Spielinstanz, Controller und die Zwischenobjekte der festen Wege.
+        let word = |at: u64| {
+            let mut b = [0u8; 8];
+            g.reader.read(at as usize, &mut b).ok().map(|_| u64::from_le_bytes(b))
+        };
+        let roots = found.zip(client).map_or(vec![], |(f, c)| {
+            let mut v = vec![c, f.controller];
+            v.extend(compat::paths::PATHS.iter().filter_map(|p| compat::paths::follow(c, p, &word)));
+            v.extend(
+                compat::paths::FROM_CONTROLLER.iter().filter_map(|p| compat::paths::follow(f.controller, p, &word)),
+            );
+            v
+        });
+        gamemem::roots::set(pid, roots);
+        found
+    }
+
     /// `Err`: geht mit diesem Spielstart nicht.
     fn find(&mut self, pid: u32) -> Result<(), &'static str> {
-        let Some(g) = &self.game else { return Ok(()) };
-        let Some(found) = model::find(&g.reader, &g.tables, g.offset, &g.range) else { return Ok(()) };
+        let Some(found) = self.anchored(pid) else { return Ok(()) };
         self.plugins.load(pid, PLUGIN)?;
         // Erst wenn das Plugin im Spiel dieselben Prüfungen besteht, wird gesendet.
         if self.order(found, Action::Check) == Some(answer::OK) {
@@ -331,6 +389,7 @@ fn analyse(pid: u32) -> Result<Game, &'static str> {
         reader,
         range: base..base + bytes.len() as u64,
         tables: tables.into_iter().map(|t| base + t as u64).collect(),
+        anchored: false,
         chat: base + send.chat as u64,
         command: send.command.map(|c| base + c as u64),
         offset: send.model_offset,

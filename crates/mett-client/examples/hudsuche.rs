@@ -16,9 +16,14 @@ fn main() {
     let r = Reader::open_for_scan(pid).expect("Lesen");
 
     // Teil A: lebende Objekte mit Tabelle vorn und gültigem Modell bei +offset.
-    let found: Vec<(u64, u64, u64)> = r.scan(&|at, buf| {
+    // Hier im Werkzeug ausnahmsweise durch den ganzen Speicher.
+    let mut found: Vec<(u64, u64, u64)> = vec![];
+    for (at, size) in r.writable_regions() {
+        let mut buf = vec![0u8; size];
+        if r.read(at, &mut buf).is_err() {
+            continue;
+        }
         let words = buf.as_chunks::<8>().0;
-        let mut out = vec![];
         for (k, w) in words.iter().enumerate() {
             let t = u64::from_le_bytes(*w);
             if !rdata.contains(&t) || t % 8 != 0 {
@@ -26,11 +31,10 @@ fn main() {
             }
             let Some(m) = words.get(k + offset / 8).map(|w| u64::from_le_bytes(*w)) else { continue };
             if m > 0x10000 && m % 8 == 0 && model::valid(&r, m, &image) {
-                out.push(((at + k * 8) as u64, t, m));
+                found.push(((at + k * 8) as u64, t, m));
             }
         }
-        out
-    });
+    }
     let mut by: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
     found.iter().for_each(|(o, t, m)| by.entry(*t).or_default().push((*o, *m)));
     println!("Teil A: {} Objekte, {} Tabellen", found.len(), by.len());

@@ -104,6 +104,10 @@ pub struct App {
     /// Zuletzt gesehen: tot.
     was_dead: bool,
     waypoint_held: bool,
+    /// Entwicklung: so tun, als würde gespielt, auch wenn Minecraft nicht vorne ist.
+    dev_play: bool,
+    /// Stand jedes Moduls, wie ihn das Menü zeigt.
+    states: [(&'static str, &'static str); 13],
     /// Zuletzt war die eigene Figur bekannt, und wann sie verschwand.
 
     /// Auf diesem angepinnten Server wurde gedrückt.
@@ -189,6 +193,8 @@ impl App {
             was_dead: false,
             pin_armed: None,
             waypoint_held: false,
+            dev_play: false,
+            states: [("", ""); 13],
 
             fov: None,
             shots: Shots::default(),
@@ -245,6 +251,9 @@ impl App {
 
     /// Im Spiel, kein Menü. Öffnen wir selbst etwas, ist der Zeiger auch frei.
     fn playing(&self) -> bool {
+        if self.dev_play {
+            return self.editor.is_none();
+        }
         self.in_front() && self.editor.is_none() && (self.chat_open.is_some() || !cursor_visible())
     }
 
@@ -278,15 +287,28 @@ impl App {
         self.module(Kind::Debug) || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders)
     }
 
+    /// Eigene Welt? Sagt es die Figur nicht, dann die Server-Erkennung: Hat sie gesucht und keinen Server gefunden, ist
+    /// es eine eigene Welt.
+    fn local(&self, b: &Body) -> Option<bool> {
+        b.local.or_else(|| {
+            let p = self.ping.as_ref()?;
+            match p.server() {
+                Some(_) => Some(false),
+                None => p.looked().then_some(true),
+            }
+        })
+    }
+
     /// Augenposition, wenn sie benutzt werden darf: in eigenen Welten immer, auf Servern nur mit Erlaubnis.
     fn allowed_eye(&self, b: &Body) -> Option<[f32; 3]> {
-        let ok = b.local == Some(true) || (b.local == Some(false) && self.config.coords_on_servers);
+        let local = self.local(b);
+        let ok = local == Some(true) || (local == Some(false) && self.config.coords_on_servers);
         b.eye.filter(|_| ok)
     }
 
     /// Wozu Wegpunkte gehören: eigene Welten zusammen, Server nach Adresse.
     fn world_key(&self, b: &Body) -> Option<String> {
-        match b.local? {
+        match self.local(b)? {
             true => Some("lokal".into()),
             false => self.ping.as_ref()?.server().map(|ip| ip.to_string()),
         }
@@ -534,7 +556,7 @@ impl App {
                     cz
                 ));
             }
-            None if b.local == Some(false) => {
+            None if self.local(b) == Some(false) => {
                 left.push(t("Koordinaten: auf Servern aus (im Mett-Menü erlauben)").into())
             }
             None => left.push(t("Koordinaten: …").into()),
@@ -558,7 +580,7 @@ impl App {
             Reading::Ready(ms) => format!(" ({ms} ms)"),
             _ => String::new(),
         };
-        left.push(match (b.local, self.ping.as_ref().and_then(PingLink::server)) {
+        left.push(match (self.local(b), self.ping.as_ref().and_then(PingLink::server)) {
             (Some(true), _) => t("Welt: eigene Welt").into(),
             (_, Some(ip)) => format!("Server: {ip}{ping}"),
             _ => t("Server: …").into(),
@@ -726,6 +748,21 @@ impl App {
             e.history_state = history;
             e.panel_state = panel;
         }
+        self.states = [
+            ("Chat-Eingabe", state),
+            ("Chat-Anzeige", panel),
+            ("Verlauf", history),
+            ("Java-Aussehen", style),
+            ("Zoom", zoom),
+            ("Fullbright", bright),
+            ("Crosshair", cross),
+            ("AppleSkin", apple),
+            ("Blickrichtung", turn),
+            ("Position", place_state),
+            ("Spielerliste", tab),
+            ("Gegenstände", gear[0]),
+            ("Effekte", gear[1]),
+        ];
         self.sync();
     }
 
@@ -1032,6 +1069,9 @@ impl App {
         // Der Zeiger sagt nur etwas, solange Minecraft vorne ist.
         if in_game {
             self.in_menu = cursor_visible();
+        }
+        if self.dev_play {
+            self.in_menu = false;
         }
         let alive = in_game || (!self.game.is_invalid() && game::window_is(self.game, &self.exe));
         let menu = self.in_menu && !own;
@@ -1452,6 +1492,25 @@ impl App {
     }
 
     #[cfg(feature = "entwicklung")]
+    pub fn dev_states(&self) -> String {
+        let mut lines: Vec<String> = self.states.iter().map(|(n, s)| format!("{n}: {s}")).collect();
+        lines.push(format!("Speichersuchen: {}", gamemem::scans::report()));
+        lines.push(format!("Wurzeln: {}", gamemem::roots::report()));
+        lines.push(format!("Anker: {}", crate::chat_link::anchor_report()));
+        lines.push(format!("Einstellungen: {}", crate::named::report()));
+        lines.push(format!("Oberfläche: {}", gamemem::uitree::report()));
+        lines.join(
+            "
+",
+        )
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_playing(&mut self, on: bool) {
+        self.dev_play = on;
+    }
+
+    #[cfg(feature = "entwicklung")]
     pub fn dev_debug(&mut self, on: bool) {
         self.debug_on = on;
     }
@@ -1537,6 +1596,7 @@ im Spiel: {}, angezeigt: {}",
             format!("Konten: {}", focus::accounts()),
             format!("Einstellungen: {}", named::report()),
             format!("Letzter Ladefehler: {}", crate::plugins::report()),
+            format!("Anker: {}; Wurzeln: {}", crate::chat_link::anchor_report(), gamemem::roots::report()),
             format!("Speichersuchen: {}", gamemem::scans::report()),
             format!("Zoom: {}, {} (Taste 0x{:02X}, umschalten {})", on(Kind::Zoom), e.zoom_state, z.key, z.toggle),
             format!("Fullbright: {}, {}", on(Kind::Fullbright), e.bright_state),

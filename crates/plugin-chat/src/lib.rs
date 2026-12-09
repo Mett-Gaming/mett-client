@@ -1,5 +1,8 @@
 //! Chat-Plugin: sendet im Hauptthread des Spiels genau die Nachricht, die der Nutzer abgeschickt hat.
-//! Verändert keinen Spielcode: Windows ruft uns beim Empfang einer eigenen Fensternachricht auf.
+//! Verändert keinen Spielcode: Windows ruft uns beim Empfang einer eigenen Fensternachricht auf. Dazu der Anker
+//! (`anchor`), der dem Client die Wurzel für alle übrigen Daten liefert.
+mod anchor;
+
 use mett_plugin::chat::{Action, Order, answer};
 use mett_plugin::{API, Host, Info};
 use std::panic::catch_unwind;
@@ -68,6 +71,35 @@ fn word(at: u64) -> Option<u64> {
     let readable = [PAGE_READWRITE, PAGE_READONLY, PAGE_EXECUTE_READ, PAGE_WRITECOPY].contains(&m.Protect);
     let fits = at + 8 <= m.BaseAddress as u64 + m.RegionSize as u64;
     (n != 0 && m.State == MEM_COMMIT && readable && fits).then(|| unsafe { *(at as *const u64) })
+}
+
+/// Codebereich des Spiels aus dem Kopf seiner Programmdatei: Anfang und Ende.
+static CODE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// `.text` aus dem Kopf der geladenen Programmdatei. Der Kopf liegt immer lesbar am Anfang des Abbilds.
+fn find_code(base: u64) -> Option<(u64, u64)> {
+    let u32_at = |o: u64| unsafe { (base as *const u8).add(o as usize).cast::<u32>().read_unaligned() } as u64;
+    let u16_at = |o: u64| unsafe { (base as *const u8).add(o as usize).cast::<u16>().read_unaligned() } as u64;
+    let pe = u32_at(0x3c);
+    if u32_at(pe) != 0x4550 {
+        return None;
+    }
+    let table = pe + 24 + u16_at(pe + 20);
+    (0..u16_at(pe + 6)).map(|k| table + k * 40).find_map(|at| {
+        let name = unsafe { std::slice::from_raw_parts((base + at) as *const u8, 8) };
+        (name == b".text\0\0\0").then(|| (base + u32_at(at + 12), base + u32_at(at + 12) + u32_at(at + 8)))
+    })
+}
+
+/// Zeigt dies in den Code des Spiels? Auch kleine Funktionen ohne Abwicklungsdaten zählen.
+fn is_code(f: u64) -> bool {
+    (CODE[0].load(SeqCst)..CODE[1].load(SeqCst)).contains(&f)
+}
+
+/// Wort im Programmabbild, ohne Nachfrage bei Windows: Das Abbild ist bis zum Ende des Spiels geladen.
+fn image_word(at: u64) -> Option<u64> {
+    let (base, size) = (IMAGE[0].load(SeqCst), IMAGE[1].load(SeqCst));
+    (at >= base && at + 8 <= base + size && at.is_multiple_of(8)).then(|| unsafe { *(at as *const u64) })
 }
 
 /// Beginnt genau hier eine Funktion des Spiels?
@@ -198,6 +230,29 @@ pub unsafe extern "system" fn mett_chat_order(text: *const u16) -> u32 {
     .unwrap_or(answer::UNKNOWN)
 }
 
+/// Anker legen: Tabellen als Hex, durch Leerzeichen getrennt; jede muss im Programm liegen. 1: wird gelegt.
+///
+/// # Safety
+/// `text` zeigt auf nullterminierten UTF-16-Text.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn mett_chat_anchor(text: *const u16) -> u32 {
+    catch_unwind(|| {
+        if text.is_null() {
+            return 0;
+        }
+        let text = unsafe { PCWSTR(text).to_string() }.unwrap_or_default();
+        let (base, size) = (IMAGE[0].load(SeqCst), IMAGE[1].load(SeqCst));
+        let tables: Option<Vec<u64>> = text.split_whitespace().map(|t| u64::from_str_radix(t, 16).ok()).collect();
+        let Some(tables) = tables.filter(|t| !t.is_empty() && t.iter().all(|t| *t >= base && *t < base + size)) else {
+            return 0;
+        };
+        // Das Legen kann dauern; der Client liest das Ergebnis aus `METT_ANCHOR_INFO`.
+        std::thread::spawn(move || anchor::install(&tables, &is_code, &image_word));
+        1
+    })
+    .unwrap_or(0)
+}
+
 /// Spielfenster des eigenen Prozesses und sein Thread. Es muss genau eines geben.
 fn game_window() -> Option<(HWND, u32)> {
     let (mut after, mut found) = (None, None);
@@ -232,6 +287,10 @@ pub unsafe extern "system" fn mett_plugin_load(host: *const Host) -> i32 {
         let Some((window, thread)) = game_window() else { return 1 };
         IMAGE[0].store((*host).base as u64, SeqCst);
         IMAGE[1].store((*host).image_size as u64, SeqCst);
+        if let Some((from, to)) = find_code((*host).base as u64) {
+            CODE[0].store(from, SeqCst);
+            CODE[1].store(to, SeqCst);
+        }
         WINDOW.store(window.0 as isize, SeqCst);
         THREAD.store(thread, SeqCst);
         MESSAGE.store(RegisterWindowMessageW(w!("MettChat")), SeqCst);
@@ -260,6 +319,7 @@ pub unsafe extern "system" fn mett_plugin_load(host: *const Host) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn mett_plugin_unload() {
+    anchor::remove();
     if let Some((stop, keeper)) = lock(&KEEPER).take() {
         drop(stop);
         let _ = keeper.join();

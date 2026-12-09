@@ -14,6 +14,8 @@ const REST: Duration = Duration::from_secs(30);
 pub struct PingLink {
     jobs: Sender<Option<Option<(u32, bool)>>>,
     found: Arc<Mutex<Option<Ipv4Addr>>>,
+    /// In dieser Welt schon einmal gesucht.
+    looked: Arc<std::sync::atomic::AtomicBool>,
     last: Option<(u32, bool)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -22,9 +24,10 @@ impl PingLink {
     pub fn start() -> Self {
         let (jobs, inbox) = channel();
         let found = Arc::new(Mutex::new(None));
-        let f = found.clone();
-        let thread = std::thread::spawn(move || Worker::new(f).run(inbox));
-        Self { jobs, found, last: None, thread: Some(thread) }
+        let looked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (f, l) = (found.clone(), looked.clone());
+        let thread = std::thread::spawn(move || Worker::new(f, l).run(inbox));
+        Self { jobs, found, looked, last: None, thread: Some(thread) }
     }
 
     /// Prozess und ob gerade gespielt wird.
@@ -37,6 +40,11 @@ impl PingLink {
 
     pub fn server(&self) -> Option<Ipv4Addr> {
         *self.found.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hat schon gesucht, seit das Spiel läuft oder gespielt wird.
+    pub fn looked(&self) -> bool {
+        self.looked.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -57,6 +65,7 @@ struct Game {
 
 struct Worker {
     found: Arc<Mutex<Option<Ipv4Addr>>>,
+    looked: Arc<std::sync::atomic::AtomicBool>,
     want: Option<(u32, bool)>,
     game: Option<Game>,
     objects: Vec<u64>,
@@ -66,9 +75,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(found: Arc<Mutex<Option<Ipv4Addr>>>) -> Self {
+    fn new(found: Arc<Mutex<Option<Ipv4Addr>>>, looked: Arc<std::sync::atomic::AtomicBool>) -> Self {
         let next = Instant::now();
-        Self { found, want: None, game: None, objects: vec![], searched: None, next, wait: FIRST }
+        Self { found, looked, want: None, game: None, objects: vec![], searched: None, next, wait: FIRST }
     }
 
     fn run(mut self, inbox: Receiver<Option<Option<(u32, bool)>>>) {
@@ -88,6 +97,7 @@ impl Worker {
             self.game = None;
             self.objects.clear();
             (self.next, self.wait, self.searched) = (Instant::now(), FIRST, None);
+            self.looked.store(false, std::sync::atomic::Ordering::SeqCst);
         } else if w.is_some_and(|w| w.1) && !self.want.is_some_and(|w| w.1) {
             // Nach Menü oder Fokuswechsel nicht gleich wieder von vorn.
             self.next = self.next.max(self.searched.map_or(Instant::now(), |t| t + REST));
@@ -107,6 +117,10 @@ impl Worker {
         }
         self.objects = server::find(&g.reader, &g.tables);
         self.searched = Some(Instant::now());
+        // Ohne Wurzel war es keine Suche.
+        if !gamemem::roots::get(g.reader.pid()).is_empty() {
+            self.looked.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.next = Instant::now() + self.wait;
         self.wait = (self.wait * 3 / 2).min(SLOWEST);
         server::address(&g.reader, &g.tables, &self.objects)

@@ -10,7 +10,7 @@ const TURN: usize = 1;
 const SPAN: usize = 0x80;
 /// Ein Eintrag im Verzeichnis: nächster, Kennung, Speicher, Zähler.
 const NODE: u64 = 32;
-const MOST_NODES: u64 = 4096;
+const MOST_NODES: u64 = 16384;
 /// Neigung und Richtung, jetzt und im Bild davor.
 const VALUE: usize = 16;
 const MOST: usize = 100_000;
@@ -81,6 +81,25 @@ fn once(image: &[u8], what: &[u8]) -> Option<usize> {
 
 pub fn find(r: &Reader, t: &Types) -> Option<Own> {
     let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    // Zuerst über das Verzeichnis: Eintrag der eigenen Figur suchen, die übrigen Einträge liegen daneben.
+    let local = t.infos[LOCAL].1;
+    let nodes: Vec<(u64, u64)> = r.scan(&|at, b| {
+        let pairs = b.as_chunks::<8>().0.windows(2).enumerate();
+        pairs
+            .filter(|(_, w)| u64::from_le_bytes(w[0]) as u32 == local && u64::from_le_bytes(w[1]) > 0x10000)
+            .map(|(i, w)| ((at + i * 8) as u64, u64::from_le_bytes(w[1])))
+            .collect()
+    });
+    // Zufällige Treffer haben keinen Speicher mit Tabelle im Programm.
+    let nodes: Vec<(u64, u64)> = nodes
+        .into_iter()
+        .filter(|(_, s)| word(read, *s).is_some_and(|v| (t.image.0..t.image.1).contains(&v)))
+        .collect();
+    if nodes.len() <= 16
+        && let Some(o) = by_directory(read, t, &nodes)
+    {
+        return Some(o);
+    }
     let spots = r.scan(&|at, b| {
         let words = b.as_chunks::<8>().0.iter().enumerate();
         let hit = |(i, w): (usize, &[u8; 8])| {
@@ -110,6 +129,53 @@ pub fn find(r: &Reader, t: &Types) -> Option<Own> {
         out
     });
     pair(read, t, &nodes)
+}
+
+/// Alle Einträge eines Verzeichnisses rund um einen bekannten: (Stelle, Kennung, Speicher). Ein Eintrag zählt, solange
+/// sein Speicher eine Tabelle im Programm hat.
+fn entries_around(read: Read, t: &Types, node: u64) -> Vec<(u64, u32, u64)> {
+    let entry = |at: u64| -> Option<(u64, u32, u64)> {
+        let id = word(read, at)? as u32;
+        let s = word(read, at + 8)?;
+        let table = word(read, s)?;
+        (s > 0x10000 && (t.image.0..t.image.1).contains(&table)).then_some((at, id, s))
+    };
+    let mut all = vec![];
+    for dir in [-1i64, 1] {
+        for k in (if dir < 0 { 1 } else { 0 })..MOST_NODES as i64 {
+            match entry((node as i64 + dir * k * NODE as i64) as u64) {
+                Some(e) => all.push(e),
+                None => break,
+            }
+        }
+    }
+    all
+}
+
+/// Eigene Figur über das Verzeichnis: Eintrag der Figur, im selben Verzeichnis der Speicher der Richtung.
+fn by_directory(read: Read, t: &Types, nodes: &[(u64, u64)]) -> Option<Own> {
+    let mut found: Vec<Own> = vec![];
+    for (at, store) in nodes {
+        let mut b = [0u8; SPAN];
+        if !read(*store, &mut b) {
+            continue;
+        }
+        // Wo im Speicher die Beschreibung steht, gilt für alle Speicher.
+        let Some(info) = (8..SPAN).step_by(8).find(|o| long(&b, *o) == t.infos[LOCAL].0) else { continue };
+        let info = info as u64;
+        let l = Node { at: *at, kind: LOCAL, store: *store, info };
+        let dir = entries_around(read, t, *at);
+        let turn = dir.iter().filter(|e| e.1 == t.infos[TURN].1 && word(read, e.2 + info) == Some(t.infos[TURN].0));
+        for a in turn {
+            let a = Node { at: a.0, kind: TURN, store: a.2, info };
+            if let Some(o) = learn(read, t, &l, &a)
+                && !found.contains(&o)
+            {
+                found.push(o);
+            }
+        }
+    }
+    if let [one] = found[..] { Some(one) } else { None }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -250,7 +316,7 @@ pub struct Store {
 
 /// Beschreibung eines weiteren Bausteins über seinen Namen. Genau eine, mit passender Kennung.
 pub fn info_of(base: u64, image: &[u8], name: &str) -> Option<u64> {
-    let full = [PREFIX.as_bytes(), name.as_bytes(), b"] "].concat();
+    let full = [PREFIX.as_bytes(), name.as_bytes(), b"]\0"].concat();
     let at = base + (once(image, &full)? + PREFIX.len()) as u64;
     let hash = name_hash(name);
     let mut hits = (8..image.len().saturating_sub(16)).step_by(8).filter(|o| {
@@ -275,6 +341,24 @@ impl Own {
     /// ersten Namen zwei, ist es eine eigene Welt.
     pub fn stores(&self, r: &Reader, wanted: &[(&str, u64)]) -> (Vec<Option<Store>>, Option<bool>) {
         let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        // Am besten über das Verzeichnis der eigenen Figur: eindeutig, ohne weiter zu suchen.
+        if let Some(dir) = self.directory(r) {
+            let found: Vec<Option<Store>> = wanted
+                .iter()
+                .map(|(name, info)| {
+                    let hash = name_hash(name);
+                    let mut hits = dir.iter().filter(|(id, s)| {
+                        let mut b = [0u8; SPAN];
+                        *id == hash && read(*s, &mut b) && long(&b, self.info as usize) == *info
+                    });
+                    let (first, None) = (hits.next()?, hits.next()) else { return None };
+                    Some(Store { at: first.1, info: *info })
+                })
+                .collect();
+            if found.iter().any(Option::is_some) {
+                return (found, None);
+            }
+        }
         let infos: Vec<u64> = wanted.iter().map(|w| w.1).collect();
         let spots: Vec<(usize, u64)> = r.scan(&|at, b| {
             let words = b.as_chunks::<8>().0.iter().enumerate();
@@ -296,6 +380,25 @@ impl Own {
             .zip(wanted)
             .map(|(a, w)| if let [one] = a[..] { Some(Store { at: one, info: w.1 }) } else { None })
             .collect();
+        // Mehrere: der, in dem die eigene Figur steht. Bausteine, die sie nicht hat (Tod), bleiben fürs Verzeichnis.
+        if let Some(me) = self.me(read) {
+            for k in 0..wanted.len() {
+                if out[k].is_some() || !(2..=8).contains(&all[k].len()) {
+                    continue;
+                }
+                let holds: Vec<u64> = all[k]
+                    .iter()
+                    .copied()
+                    .filter(|s| {
+                        let mut b = [0u8; SPAN];
+                        read(*s, &mut b) && place(read, &b, self.list, me).is_some()
+                    })
+                    .collect();
+                if let [one] = holds[..] {
+                    out[k] = Some(Store { at: one, info: wanted[k].1 });
+                }
+            }
+        }
         let open: Vec<usize> =
             (0..wanted.len()).filter(|k| out[*k].is_none() && (2..=8).contains(&all[*k].len())).collect();
         if open.is_empty() {
@@ -335,6 +438,38 @@ impl Own {
         read(at, &mut b)
             && (self.types.image.0..self.types.image.1).contains(&long(&b, 0))
             && (list(&b, self.list as usize, 4).is_some() || long(&b, self.list as usize) == 0)
+    }
+
+    /// Das Verzeichnis, in dem der Speicher der eigenen Figur steht: (Kennung, Speicher) je Eintrag. Gesucht wird nur
+    /// der eine Eintrag; die übrigen liegen in festen Abständen davor und dahinter.
+    pub fn directory(&self, r: &Reader) -> Option<Vec<(u32, u64)>> {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let (local, store) = (self.types.infos[LOCAL].1, self.stores[LOCAL]);
+        let hits: Vec<u64> = r.scan(&|at, b| {
+            let pairs = b.as_chunks::<8>().0.windows(2).enumerate();
+            pairs
+                .filter(|(_, w)| u64::from_le_bytes(w[0]) as u32 == local && u64::from_le_bytes(w[1]) == store)
+                .map(|(i, _)| (at + i * 8) as u64)
+                .collect()
+        });
+        let [me] = hits[..] else { return None };
+        let node = |at: u64| -> Option<(u32, u64)> {
+            let id = word(read, at)? as u32;
+            let s = word(read, at + 8)?;
+            let table = word(read, s)?;
+            (s > 0x10000 && (self.types.image.0..self.types.image.1).contains(&table)).then_some((id, s))
+        };
+        let mut all = vec![];
+        for dir in [-1i64, 1] {
+            for k in (if dir < 0 { 1 } else { 0 })..MOST_NODES as i64 {
+                let at = me as i64 + dir * k * NODE as i64;
+                match node(at as u64) {
+                    Some(n) => all.push(n),
+                    None => break,
+                }
+            }
+        }
+        (all.len() > 1).then_some(all)
     }
 
     /// Alle Speicher, die so aussehen. Für die Entwicklung offen.

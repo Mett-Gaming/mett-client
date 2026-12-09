@@ -5,6 +5,7 @@
 pub mod chat_send;
 pub mod hud_model;
 pub mod image;
+pub mod paths;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

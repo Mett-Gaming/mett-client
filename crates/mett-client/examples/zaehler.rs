@@ -1,5 +1,5 @@
 //! Nur für die Entwicklung: liest einen veröffentlichten Zähler eines Plugins zweimal und zeigt die Änderung je Sekunde.
-//! Aufruf: zaehler <Pfad zur DLL> <Name> <Anzahl u32> <Sekunden>
+//! Aufruf: zaehler <Pfad zur DLL> <Name> <Anzahl u32> <Sekunden>; bei 0 Sekunden die Werte selbst.
 fn main() {
     let mut a = std::env::args().skip(1);
     let (dll, name) = (std::path::PathBuf::from(a.next().unwrap()), a.next().unwrap());
@@ -13,6 +13,13 @@ fn main() {
         b.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>()
     };
     let x = read();
+    // Null Sekunden: Werte selbst zeigen, je zwei als 64-Bit-Zahl.
+    if secs == 0.0 {
+        let words: Vec<String> =
+            x.chunks(2).map(|w| format!("{:x}", w[0] as u64 | (w.get(1).copied().unwrap_or(0) as u64) << 32)).collect();
+        println!("{}", words.join(" "));
+        return;
+    }
     std::thread::sleep(std::time::Duration::from_secs_f32(secs));
     let y = read();
     let per: Vec<String> =

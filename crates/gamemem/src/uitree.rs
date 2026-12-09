@@ -211,7 +211,20 @@ fn parts(read: Read, tree: &[(Vec<u64>, &Vec<u8>)], image: &Range<u64>) -> Optio
 }
 
 /// Leitet ab, wo was steht.
+/// Letzte Stufe, an der das Lernen endete, für die Diagnose.
+static STAGE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn stage(text: String) {
+    *STAGE.lock().unwrap_or_else(|e| e.into_inner()) = text;
+}
+
+/// Wo das Lernen des Aufbaus zuletzt endete.
+pub fn report() -> String {
+    STAGE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) -> Option<Layout> {
+    stage(format!("{} Elemente, Eltern?", all.len()));
     let words = || (8..SPAN as u64 - 16).step_by(8);
     let panels: Vec<u64> = all.iter().filter(|(_, b)| named(b, name, PANEL)).map(|(a, _)| *a).collect();
     // Eltern: bei fast allen ein anderes Element, und die Namen passen.
@@ -220,8 +233,10 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
         let up = |a: u64, n: &str| {
             all.get(&a).map(|b| long(b, *o)).filter(|a| all.get(a).is_some_and(|b| named(b, name, n)))
         };
-        fits * 5 > all.len() * 4 && panels.iter().any(|p| up(*p, PARENT).and_then(|s| up(s, ROOT)).is_some())
+        // Mehr als die Hälfte: Von Elementen am Rand des Gelesenen fehlen die Eltern; eindeutig macht es die Namenskette.
+        fits * 2 > all.len() && panels.iter().any(|p| up(*p, PARENT).and_then(|s| up(s, ROOT)).is_some())
     }))?;
+    stage(format!("{} Elemente, Eltern +{parent:x}, Kinder?", all.len()));
     let mut kids: HashMap<u64, HashSet<u64>> = HashMap::new();
     for (a, b) in all {
         kids.entry(long(b, parent)).or_default().insert(*a);
@@ -235,7 +250,8 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
                 let Some(list) = children(read, b, o, half) else { continue };
                 let mine = list.iter().filter(|c| kids[a].contains(c)).count();
                 good += mine;
-                bad += list.len() - mine;
+                // Widerspruch ist nur ein gelesenes Kind, das andere Eltern nennt; ungelesene zählen nicht.
+                bad += list.iter().filter(|c| !kids[a].contains(c) && all.contains_key(c)).count();
                 owners += (mine > 0) as usize;
             }
             if owners >= ENOUGH && good > bad * 10 {
@@ -244,6 +260,7 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
         }
     }
     let (children, half) = only(lists.into_iter())?;
+    stage(format!("{} Elemente, Kinder +{children:x}, Lage?", all.len()));
     // Nur der Baum mit dem Chat: dort ist die Oberfläche gerade in Benutzung.
     // Freigegebene Elemente liegen noch eine Weile im Speicher, aber niemand führt sie mehr als Kind.
     let listed: HashSet<(u64, u64)> = all
@@ -279,6 +296,7 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
     }
     scores.sort_unstable_by(|a, b| b.cmp(a));
     let (hits, place, abs) = *scores.first()?;
+    stage(format!("Lage {hits} Treffer, Merker?"));
     if scores.get(1).is_some_and(|s| s.0 * 2 > hits) {
         return None;
     }
@@ -305,6 +323,7 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
         }
     }
     let (flags, bit) = only(bits.into_iter())?;
+    stage("Merker gefunden, Größe?".into());
     // Größe: die Hülle und das Element darum sind gleich groß und füllen den Bildschirm.
     let hulls: Vec<(&Vec<u8>, &Vec<u8>)> = panels
         .iter()
@@ -344,6 +363,9 @@ pub fn layout(r: &Reader, image: &Range<u64>) -> Option<Layout> {
     layout_from(r, image, [PANEL, PARENT, ROOT])
 }
 
+/// So lange nach einem Fehlversuch kein neuer.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Wie [`layout`], aber über drei andere Namen, die gerade gezeigt werden, etwa im Hauptmenü.
 pub fn layout_from(r: &Reader, image: &Range<u64>, names: [&str; 3]) -> Option<Layout> {
     // Der Aufbau gilt für den ganzen Spielprozess; einmal gelernt, brauchen ihn die anderen nicht neu zu suchen.
@@ -354,9 +376,20 @@ pub fn layout_from(r: &Reader, image: &Range<u64>, names: [&str; 3]) -> Option<L
     {
         return Some(l);
     }
+    // Misslingt es, nicht gleich wieder: Jeder Versuch geht durch alles Gelesene, und mehrere Module fragen.
+    static FAILED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if FAILED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < RETRY) {
+        return None;
+    }
     let read: Read = &|at, out| r.read(at as usize, out).is_ok();
-    let (table, name) = class(read, &spots(r, names), image)?;
-    let l = learn(read, &elements(r, table), image, table, name)?;
+    let found = spots(r, names);
+    stage(format!("Namen {:?}, Klasse?", found.iter().map(Vec::len).collect::<Vec<_>>()));
+    let learned =
+        class(read, &found, image).and_then(|(table, name)| learn(read, &elements(r, table), image, table, name));
+    let Some(l) = learned else {
+        *FAILED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        return None;
+    };
     *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, l));
     Some(l)
 }
