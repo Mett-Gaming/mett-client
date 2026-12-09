@@ -18,6 +18,8 @@ pub enum Page {
     Profiles,
     Options,
     Design,
+    /// Minecrafts eigene Screenshots.
+    Photos,
 }
 
 const MAX_PROFILES: usize = 7;
@@ -62,6 +64,11 @@ fn about(k: Kind) -> (Icon, &'static str) {
         Kind::AppleSkin => (Icon::Apple, "Sättigung und Erschöpfung an der Hungerleiste."),
         Kind::Players => (Icon::Friends, "Spielerliste wie in Java, solange Tab gehalten wird."),
         Kind::Chat => (Icon::Bubble, "Minecrafts Chat, frei platziert, mit eigener Eingabe."),
+        Kind::Debug => (Icon::Knobs, "F3-Menü wie in Java: Position, Chunk, Richtung, FPS und System."),
+        Kind::Waypoints => (Icon::Compass, "Eigene Orte in der Welt markieren, mit Todesort."),
+        Kind::ChunkBorders => (Icon::Move, "Grenzen des Chunks, in dem du stehst. F3+G schaltet um."),
+        Kind::Warnings => (Icon::Helmet, "Warnt bei fast kaputter Rüstung und zählt Totems."),
+        Kind::Pinned => (Icon::Friends, "Bis zu zwei Server direkt im Hauptmenü unter „Spielen“."),
     }
 }
 
@@ -130,6 +137,7 @@ impl Editor {
             Page::Profiles => self.profiles(ui, c, b),
             Page::Options => self.options(ui, c, b),
             Page::Design => self.design_page(ui, c, b),
+            Page::Photos => self.photos_page(ui, b),
         };
         ui.locked = false;
         if let Some(mut p) = open
@@ -165,6 +173,7 @@ impl Editor {
             (Icon::Move, "HUD", false),
             (Icon::Cog, "OPTIONEN", self.page == Page::Options),
             (Icon::Palette, "DESIGN", self.page == Page::Design),
+            (Icon::Chest, "BILDER", self.page == Page::Photos),
         ];
         for (i, (icon, name, on)) in entries.into_iter().enumerate() {
             if ui.rail_item(rail_rect(rail, s, i), icon, name, on) {
@@ -175,7 +184,8 @@ impl Editor {
                         self.view = View::Compact;
                     }
                     2 => self.go(c, Page::Options),
-                    _ => self.go(c, Page::Design),
+                    3 => self.go(c, Page::Design),
+                    _ => self.go(c, Page::Photos),
                 }
             }
         }
@@ -483,6 +493,9 @@ impl Editor {
             Kind::Crosshair => return self.crosshair(ui, c, b),
             Kind::Armor => return self.armor(ui, c, b),
             Kind::Fullbright => return self.fullbright(ui, c, b),
+            Kind::Pinned => return self.pinned(ui, c, b),
+            Kind::Waypoints => return self.waypoints(ui, c, b),
+            Kind::Debug | Kind::ChunkBorders => return self.coords(ui, c, b, k),
             _ => {}
         }
         let s = ui.scale;
@@ -516,6 +529,12 @@ impl Editor {
                 ui.text(line(b, 10, s), 12.0, ui.look.muted, Align::Left, hint);
             }
             Kind::Note => self.text_field(ui, c, line(b, 10, s), "Text", Field::Note),
+            Kind::Warnings => {
+                let mut v = c.warn_below as f32;
+                if ui.slider(41, line(b, 10, s), "Warnen unter (%)", &mut v, (1.0, 50.0), 1.0) {
+                    c.warn_below = v.round() as u8;
+                }
+            }
             Kind::Items => self.text_field(ui, c, line(b, 10, s), "Gegenstände", Field::Items),
             Kind::Potions | Kind::Direction => {
                 let state = t(if k == Kind::Potions { self.gear_states[1] } else { self.turn_state });
@@ -526,6 +545,155 @@ impl Editor {
             _ => {}
         }
         Action::None
+    }
+
+    /// Bis zu zwei Server unter „Spielen“; jede Änderung gilt sofort.
+    fn pinned(&mut self, ui: &mut Ui, c: &mut Config, b: Rect) -> Action {
+        let s = ui.scale;
+        ui.text(line(b, 0, s), 14.0, ui.look.text, Align::Left, about(Kind::Pinned).1);
+        ui.fill(Rect { x: b.x, y: b.y + 38.0 * s, w: b.w, h: s }, ui.look.border, 0.7);
+        let mut gone = None;
+        for i in 0..config::MOST_PINNED {
+            let r = line(b, 1 + i, s);
+            let Some(p) = c.pinned.get(i) else {
+                ui.text(r, 13.0, ui.look.muted, Align::Left, format!("{}. {}", i + 1, t("frei")));
+                continue;
+            };
+            ui.raw(r, 13.0, ui.look.text, Align::Left, format!("{}. {}  ({}:{})", i + 1, p.name, p.host, p.port));
+            if ui.button(cell(b, 1 + i, 3, 4, s), "Lösen", false) {
+                gone = Some(i);
+            }
+        }
+        if let Some(i) = gone {
+            c.pinned.remove(i);
+        }
+        self.text_field(ui, c, line(b, 4, s), "Adresse, z. B. play.lbsg.net:19132", Field::PinHost);
+        let room = c.pinned.len() < config::MOST_PINNED;
+        if ui.button(cell(b, 5, 0, 2, s), "Anpinnen", false) && room {
+            match config::Pinned::parse(&self.pin_text) {
+                Some(p) => {
+                    c.pinned.push(p);
+                    self.pin_text.clear();
+                    self.end_typing(c);
+                }
+                None => self.note = t("Adresse nicht erkannt.").into(),
+            }
+        }
+        let current = self.server.clone();
+        if ui.button(cell(b, 5, 1, 2, s), "Aktuellen Server anpinnen", false) && room {
+            match current.as_deref().and_then(config::Pinned::parse) {
+                Some(p) if !c.pinned.contains(&p) => c.pinned.push(p),
+                Some(_) => {}
+                None => self.note = t("Gerade mit keinem Server verbunden.").into(),
+            }
+        }
+        if !room {
+            ui.text(line(b, 6, s), 12.0, ui.look.muted, Align::Left, "Zwei Server sind angepinnt; löse erst einen.");
+        }
+        let hint = "Erscheint im Hauptmenü unter „Spielen“; Änderungen gelten sofort. Den Platz schafft das Mett-Pack.";
+        ui.text(line(b, 7, s), 12.0, ui.look.muted, Align::Left, hint);
+        let state = format!("{}: {}", t("Stand"), t(self.pin_state));
+        ui.text(line(b, 8, s), 12.0, ui.look.muted, Align::Left, state);
+        Action::None
+    }
+
+    /// Wegpunkte der Welt, in der man gerade ist.
+    fn waypoints(&mut self, ui: &mut Ui, c: &mut Config, b: Rect) -> Action {
+        let s = ui.scale;
+        ui.text(line(b, 0, s), 14.0, ui.look.text, Align::Left, about(Kind::Waypoints).1);
+        ui.fill(Rect { x: b.x, y: b.y + 38.0 * s, w: b.w, h: s }, ui.look.border, 0.7);
+        ui.toggle(line(b, 1, s), "Koordinaten auch auf Servern benutzen", &mut c.coords_on_servers);
+        key(ui, line(b, 2, s), "Taste für einen neuen Wegpunkt", &mut c.waypoint_key);
+        let here = self.here.clone();
+        if ui.button(cell(b, 3, 0, 2, s), "Hier einen Wegpunkt setzen", false) {
+            match here {
+                Some((at, dimension, world)) => add_waypoint(c, at, dimension, world, None),
+                None => self.note = t("Position gerade nicht bekannt oder auf diesem Server aus.").into(),
+            }
+        }
+        let world = self.world.clone();
+        let mine: Vec<usize> =
+            (0..c.waypoints.len()).filter(|i| world.as_ref().is_none_or(|w| c.waypoints[*i].world == *w)).collect();
+        if ui.button(cell(b, 3, 1, 2, s), "Alle hier löschen", false) {
+            let keep: Vec<config::Waypoint> =
+                c.waypoints.iter().enumerate().filter(|(i, _)| !mine.contains(i)).map(|(_, w)| w.clone()).collect();
+            c.waypoints = keep;
+            return Action::None;
+        }
+        let mut gone = None;
+        for (row, i) in mine.iter().take(6).enumerate() {
+            let w = &c.waypoints[*i];
+            let r = line(b, 4 + row, s);
+            let text = format!(
+                "{}  {} / {} / {}  ({})",
+                w.name,
+                w.at[0].floor(),
+                w.at[1].floor(),
+                w.at[2].floor(),
+                t(dimension(w.dimension))
+            );
+            ui.raw(r, 13.0, ui.look.text, Align::Left, text);
+            if ui.button(cell(b, 4 + row, 3, 4, s), "Löschen", false) {
+                gone = Some(*i);
+            }
+        }
+        if let Some(i) = gone {
+            c.waypoints.remove(i);
+        }
+        if mine.is_empty() {
+            ui.text(line(b, 4, s), 12.0, ui.look.muted, Align::Left, "Noch keine Wegpunkte in dieser Welt.");
+        }
+        let state = format!("{}: {}", t("Position"), t(self.place_state));
+        ui.text(line(b, 10, s), 12.0, ui.look.muted, Align::Left, state);
+        Action::None
+    }
+
+    /// F3-Menü und Chunk-Grenzen: beide brauchen die eigene Position.
+    fn coords(&mut self, ui: &mut Ui, c: &mut Config, b: Rect, k: Kind) -> Action {
+        let s = ui.scale;
+        ui.text(line(b, 0, s), 14.0, ui.look.text, Align::Left, about(k).1);
+        ui.fill(Rect { x: b.x, y: b.y + 38.0 * s, w: b.w, h: s }, ui.look.border, 0.7);
+        ui.toggle(line(b, 1, s), "Koordinaten auch auf Servern benutzen", &mut c.coords_on_servers);
+        let keys = "F3 zeigt und versteckt das F3-Menü, F3+G die Chunk-Grenzen.";
+        ui.text(line(b, 2, s), 12.0, ui.look.muted, Align::Left, keys);
+        let servers =
+            "Auf Servern sind Koordinaten oft ausgeblendet; deshalb sind sie dort erst nach dem Schalter oben an.";
+        ui.text(line(b, 3, s), 12.0, ui.look.muted, Align::Left, servers);
+        let state = format!("{}: {}", t("Position"), t(self.place_state));
+        ui.text(line(b, 4, s), 12.0, ui.look.muted, Align::Left, state);
+        Action::None
+    }
+
+    /// Minecrafts eigene Screenshots, neueste zuerst. Klick öffnet das Bild.
+    fn photos_page(&mut self, ui: &mut Ui, b: Rect) -> Action {
+        let s = ui.scale;
+        let hint = "Screenshots macht Minecraft selbst, mit seiner Screenshot-Taste (meist F2).";
+        ui.text(line(b, 0, s), 12.0, ui.look.muted, Align::Left, hint);
+        let mut action = Action::None;
+        let (cols, gap) = (4usize, 8.0 * s);
+        let w = (b.w - gap * (cols - 1) as f32) / cols as f32;
+        let h = w * 9.0 / 16.0;
+        let top = b.y + 38.0 * s;
+        let bottom = line(b, 8, s).y - gap;
+        let rows = (((bottom - top + gap) / (h + gap)).floor() as usize).max(1);
+        for i in 0..self.photos.min(rows * cols) {
+            let r = Rect { x: b.x + (i % cols) as f32 * (w + gap), y: top + (i / cols) as f32 * (h + gap), w, h };
+            ui.out.push(Draw::Icon { sheet: hud::SHEET_PHOTO, rect: r, from: crate::shots::cell(i), color: [1.0; 4] });
+            let over = !ui.locked && r.contains(ui.input.mouse);
+            if over {
+                ui.out.push(Draw::Outline { rect: r, radius: 0.0, width: 2.0 * s, color: rgb(ui.look.accent, 1.0) });
+            }
+            if over && ui.input.pressed {
+                action = Action::OpenPhoto(i);
+            }
+        }
+        if self.photos == 0 {
+            ui.text(line(b, 2, s), 13.0, ui.look.text, Align::Left, "Noch keine Screenshots gefunden.");
+        }
+        if ui.button(cell(b, 8, 0, 2, s), "Ordner öffnen", false) {
+            action = Action::OpenPhotos;
+        }
+        action
     }
 
     /// Design für alle Module und für dieses Fenster.
@@ -566,7 +734,11 @@ impl Editor {
         ui.text(r, 13.0, ui.look.text, Align::Left, label);
         let on = self.typing == Some(field);
         let p = c.profile();
-        let mut text = if field == Field::Items { p.items.clone() } else { p.note.clone() };
+        let mut text = match field {
+            Field::Items => p.items.clone(),
+            Field::PinHost => self.pin_text.clone(),
+            _ => p.note.clone(),
+        };
         if on {
             text.push('|');
         } else if text.is_empty() {
@@ -873,4 +1045,29 @@ fn cell(b: Rect, row: usize, i: usize, count: usize, s: f32) -> Rect {
 pub fn backdrop(screen: (f32, f32)) -> Draw {
     let rect = Rect { x: 0.0, y: 0.0, w: screen.0, h: screen.1 };
     Draw::Box { rect, radius: 0.0, color: rgb(theme::APP, 0.35) }
+}
+
+/// Name der Dimension, wie sie das Spiel zählt.
+pub fn dimension(d: i32) -> &'static str {
+    match d {
+        1 => "Nether",
+        2 => "Ende",
+        _ => "Oberwelt",
+    }
+}
+
+/// Farben für neue Wegpunkte, der Reihe nach.
+const COLORS: [u32; 6] = [0x55FFFF, 0xFFD84A, 0x7CFC5A, 0xFF7AD9, 0xFFA040, 0xA0A0FF];
+
+/// Neuer Wegpunkt; `name` fehlt: „Punkt N“. Der älteste fällt weg, wenn es zu viele sind.
+pub fn add_waypoint(c: &mut Config, at: [f32; 3], dimension: i32, world: String, name: Option<&str>) {
+    let n = c.waypoints.iter().filter(|w| w.world == world).count();
+    let name = name.map_or_else(|| format!("{} {}", t("Punkt"), n + 1), str::to_string);
+    let color = if name == t("Tod") { 0xFF5555 } else { COLORS[n % COLORS.len()] };
+    // Auf die Mitte des Blocks.
+    let at = [at[0].floor() + 0.5, at[1].floor(), at[2].floor() + 0.5];
+    c.waypoints.push(config::Waypoint { name, world, dimension, at, color });
+    while c.waypoints.len() > config::MOST_WAYPOINTS {
+        c.waypoints.remove(0);
+    }
 }

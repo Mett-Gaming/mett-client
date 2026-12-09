@@ -201,3 +201,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with_app(App::tick);
 }
+
+/// Link oder Datei mit dem zuständigen Programm öffnen.
+pub fn open(target: &str) -> bool {
+    let done = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), None, None, SW_SHOWNORMAL) };
+    // Werte über 32 heißen Erfolg.
+    done.0 as usize > 32
+}

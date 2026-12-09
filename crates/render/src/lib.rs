@@ -123,7 +123,7 @@ impl Painter {
                         let Some(b) = self.icon_sheet(*sheet, *c) else { continue };
                         // Pixelbilder bleiben kantig, die großen Menüsymbole werden sauber verkleinert.
                         let mode = match *sheet {
-                            hud::SHEET_ICONS => D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                            hud::SHEET_ICONS | hud::SHEET_PHOTO => D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                             _ => D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                         };
                         self.ctx.DrawBitmap(&b, Some(&rectf(rect)), c[3], mode, Some(&rectf(from)), None);
@@ -249,7 +249,31 @@ impl Painter {
     /// Symboltafeln des Servers; ersetzt die bisherigen.
     pub fn set_symbols(&mut self, symbols: Symbols) {
         self.sheets.borrow_mut().clear();
+        self.icons.borrow_mut().retain(|k, _| k.0 != hud::SHEET_PHOTO);
         self.symbols = symbols;
+    }
+
+    /// Vorschaubilder kommen fertig (Blau, Grün, Rot, Deckkraft) auf einer eigenen Tafel.
+    fn photo_sheet(&self) -> Option<ID2D1Bitmap1> {
+        let key = (hud::SHEET_PHOTO, 0);
+        if let Some(b) = self.icons.borrow().get(&key) {
+            return Some(b.clone());
+        }
+        let sheet = self.symbols.0.get(&hud::PHOTO_PAGE)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U { width: sheet.side, height: sheet.side };
+        let data = Some(sheet.pixels.as_ptr().cast());
+        let b = unsafe { self.ctx.CreateBitmap(size, data, sheet.side * 4, &props) }.ok()?;
+        self.icons.borrow_mut().insert(key, b.clone());
+        Some(b)
     }
 
     fn format(&self, size: f32, align: Align) -> Result<IDWriteTextFormat> {
@@ -289,6 +313,9 @@ impl Painter {
 
     /// Eingefärbte Tafel; ohne sie wird nur das Symbol nicht gezeichnet.
     fn icon_sheet(&self, sheet: u8, c: Color) -> Option<ID2D1Bitmap1> {
+        if sheet == hud::SHEET_PHOTO {
+            return self.photo_sheet();
+        }
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
         let tint = [byte(c[0]), byte(c[1]), byte(c[2])];
         let key = (sheet, tint[0] << 16 | tint[1] << 8 | tint[2]);

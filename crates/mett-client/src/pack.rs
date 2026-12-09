@@ -7,6 +7,8 @@ use std::{fs, io};
 
 const MANIFEST: &str = include_str!("../../../pack/manifest.json");
 const PAUSE: &str = include_str!("../../../pack/ui/pause_screen.json");
+/// Leerer Platz unter „Spielen“ für die angepinnten Server; beschriftet wird er von Mett, damit Änderungen sofort gelten.
+const START: &str = include_str!("../../../pack/ui/start_screen.json");
 const HOVER: &[u8] = include_bytes!("../../../pack/textures/ui/mett_hover.png");
 const HOVER_SLICE: &str = include_str!("../../../pack/textures/ui/mett_hover.json");
 /// Blendet nur die Anzeige im HUD aus; mit T bleibt der Chat erreichbar.
@@ -73,6 +75,7 @@ fn install_in(users: &Path, hide_chat: bool) -> io::Result<()> {
     }
     fs::create_dir_all(dir.join("ui"))?;
     fs::write(dir.join("ui").join("pause_screen.json"), PAUSE)?;
+    fs::write(dir.join("ui").join("start_screen.json"), START)?;
     let hud = dir.join("ui").join("hud_screen.json");
     if hide_chat {
         fs::write(hud, HIDE_CHAT)?;

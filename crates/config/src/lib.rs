@@ -22,6 +22,43 @@ fn yes() -> bool {
     true
 }
 
+pub const MOST_PINNED: usize = 2;
+pub const MOST_WAYPOINTS: usize = 64;
+
+/// Angepinnter Server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pinned {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Pinned {
+    /// Aus „Adresse“ oder „Adresse:Port“. Nur Zeichen, die in Adressen vorkommen.
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (host, port) = match text.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse().ok()?),
+            None => (text, 19132),
+        };
+        let ok = !host.is_empty()
+            && host.len() <= 253
+            && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+            && port > 0;
+        ok.then(|| Self { name: host.into(), host: host.into(), port })
+    }
+}
+
+/// Gespeicherter Ort; `world` ist der Server oder „lokal“.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Waypoint {
+    pub name: String,
+    pub world: String,
+    pub dimension: i32,
+    pub at: [f32; 3],
+    pub color: u32,
+}
+
 /// Aussehen und Größe für alle Module, die es benutzen.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -54,6 +91,8 @@ impl Module {
             Kind::Potions => (Anchor::Right, -16.0, 60.0),
             Kind::Items => (Anchor::BottomRight, -16.0, -16.0),
             Kind::Direction => (Anchor::Top, 0.0, 16.0),
+            // Über der Schnellleiste.
+            Kind::Warnings => (Anchor::Bottom, 0.0, -110.0),
             // Übrige Module untereinander, damit sie sich beim Einschalten nicht verdecken.
             k => (Anchor::TopLeft, 16.0, 16.0 + 64.0 * (k as u8 - 1) as f32),
         };
@@ -166,6 +205,16 @@ pub struct Config {
     pub fullbright: f32,
     /// Eigene Chat-Eingabe; lädt dafür das Chat-Plugin ins Spiel.
     pub chat_input: bool,
+    /// Server unter „Spielen“ im Hauptmenü, höchstens [`MOST_PINNED`].
+    pub pinned: Vec<Pinned>,
+    /// Gespeicherte Orte, je Welt oder Server.
+    pub waypoints: Vec<Waypoint>,
+    /// Koordinaten auch auf Servern benutzen (F3-Menü, Wegpunkte, Chunk-Grenzen). Server blenden sie oft aus.
+    pub coords_on_servers: bool,
+    /// Taste für einen neuen Wegpunkt am eigenen Ort.
+    pub waypoint_key: u8,
+    /// Warnen, wenn Rüstung unter so viel Prozent Haltbarkeit fällt.
+    pub warn_below: u8,
     pub active: usize,
     pub profiles: Vec<Profile>,
 }
@@ -187,6 +236,11 @@ impl Default for Config {
             apple_exhaustion: true,
             fullbright: 10.0,
             chat_input: false,
+            pinned: vec![],
+            waypoints: vec![],
+            coords_on_servers: false,
+            waypoint_key: 0x42,
+            warn_below: 10,
             active: 0,
             profiles: vec![Profile::default()],
         }

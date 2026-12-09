@@ -80,6 +80,11 @@ impl Reader {
         unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, pid).map(Self) }
     }
 
+    /// Kennung des gelesenen Prozesses.
+    pub fn pid(&self) -> u32 {
+        unsafe { windows::Win32::System::Threading::GetProcessId(self.0) }
+    }
+
     /// Private, beschreibbare Bereiche (dort liegen Spieldaten), höchstens 4 MB je Stück.
     pub fn writable_regions(&self) -> Vec<(usize, usize)> {
         let mut found = vec![];

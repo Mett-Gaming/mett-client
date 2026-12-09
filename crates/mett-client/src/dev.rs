@@ -70,15 +70,26 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
             app.dev_chat(on(w.next())?);
             Ok("ok".into())
         }
-        // Testnachricht, nur in Mett-Debug benutzen.
+        // Testnachricht oder Testbefehl, nur in Mett-Debug benutzen.
         Some("senden") => {
             let text = line.trim_start().strip_prefix("senden").unwrap_or_default().trim();
-            if text.is_empty() || text.starts_with('/') {
-                return Err("nur Text, keine Befehle".into());
+            // Befehle nur für die Testwelt: Figur versetzen, Blöcke setzen, sterben.
+            let allowed = ["/tp ", "/setblock ", "/kill @s", "/time ", "/gamemode "];
+            if text.is_empty() || (text.starts_with('/') && !allowed.iter().any(|a| text.starts_with(a))) {
+                return Err("nur Text oder Testbefehle".into());
             }
             app.dev_send(text.into())?;
             Ok("ok".into())
         }
+        Some("f3") => {
+            app.dev_debug(on(w.next())?);
+            Ok("ok".into())
+        }
+        // Server anpinnen oder alle lösen: `anpinnen <Adresse[:Port]>`, `anpinnen -`.
+        Some("anpinnen") => app.dev_pin(w.next().ok_or("Adresse fehlt")?).map(|_| "ok".into()),
+        Some("wegpunkt") => app.dev_waypoint().map(|_| "ok".into()),
+        // Stand der eigenen Figur und des Platzes im Hauptmenü.
+        Some("figur") => Ok(app.dev_body()),
         Some("diagnose") => Ok(app.dev_report()),
         // Holt Minecraft nach vorn, ohne etwas zu tun.
         Some("vorne") => link("minecraft:"),
@@ -95,18 +106,12 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
             if !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)) {
                 return Err("ungültige Adresse".into());
             }
-            link(&format!("minecraft://connect/?serverUrl={host}&serverPort={port}"))
+            link(&crate::pinned_link::url(host, port))
         }
         other => Err(format!("unbekannter Befehl {other:?}")),
     }
 }
 
 fn link(url: &str) -> Result<String, String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, PCWSTR, w};
-    let done =
-        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    // Werte über 32 heißen Erfolg.
-    if done.0 as usize > 32 { Ok(format!("geöffnet: {url}")) } else { Err("Link ließ sich nicht öffnen".into()) }
+    if crate::window::open(url) { Ok(format!("geöffnet: {url}")) } else { Err("Link ließ sich nicht öffnen".into()) }
 }

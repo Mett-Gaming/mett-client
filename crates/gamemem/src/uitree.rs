@@ -95,8 +95,8 @@ fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 }
 
 /// Adressen der drei bekannten Namen.
-fn spots(r: &Reader) -> [Vec<u64>; 3] {
-    let keys = [PANEL, PARENT, ROOT].map(text);
+fn spots(r: &Reader, names: [&str; 3]) -> [Vec<u64>; 3] {
+    let keys = names.map(text);
     let hits = r.scan(&|at, b| {
         let mut out = vec![];
         for o in (0..b.len().saturating_sub(31)).step_by(8) {
@@ -341,9 +341,24 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
 
 /// Einmal je Spielstart, sobald es die Oberfläche einer Welt gibt.
 pub fn layout(r: &Reader, image: &Range<u64>) -> Option<Layout> {
+    layout_from(r, image, [PANEL, PARENT, ROOT])
+}
+
+/// Wie [`layout`], aber über drei andere Namen, die gerade gezeigt werden, etwa im Hauptmenü.
+pub fn layout_from(r: &Reader, image: &Range<u64>, names: [&str; 3]) -> Option<Layout> {
+    // Der Aufbau gilt für den ganzen Spielprozess; einmal gelernt, brauchen ihn die anderen nicht neu zu suchen.
+    static LEARNED: std::sync::Mutex<Option<(u64, Layout)>> = std::sync::Mutex::new(None);
+    let key = image.start ^ (r.pid() as u64) << 48;
+    if let Some((k, l)) = *LEARNED.lock().unwrap_or_else(|e| e.into_inner())
+        && k == key
+    {
+        return Some(l);
+    }
     let read: Read = &|at, out| r.read(at as usize, out).is_ok();
-    let (table, name) = class(read, &spots(r), image)?;
-    learn(read, &elements(r, table), image, table, name)
+    let (table, name) = class(read, &spots(r, names), image)?;
+    let l = learn(read, &elements(r, table), image, table, name)?;
+    *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, l));
+    Some(l)
 }
 
 fn element(read: Read, l: &Layout, at: u64, name: &str) -> Option<Vec<u8>> {

@@ -1,6 +1,7 @@
-//! Blickrichtung: liest die eigene Richtung aus dem laufenden Spiel. Liest nur. Läuft in einem eigenen Thread.
+//! Eigene Figur: Blickrichtung, Position, Dimension und ob man tot ist, aus dem laufenden Spiel. Liest nur, und nur die
+//! eigene Figur. Läuft in einem eigenen Thread.
 use gamemem::Reader;
-use gamemem::rotation::{self, Own, Types};
+use gamemem::rotation::{self, Own, Store, Types};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -11,11 +12,40 @@ const IDLE: Duration = Duration::from_millis(250);
 const FIRST: Duration = Duration::from_secs(1);
 const SLOWEST: Duration = Duration::from_secs(30);
 
+/// Position fürs gezeigte Bild, zwischen den Spieltakten weitergerechnet; die Spielposition springt 20-mal je Sekunde.
+const POSITION: &str = "RenderPositionComponent";
+const DIMENSION: &str = "DimensionTypeComponent";
+const DEAD: &str = "IsDeadFlagComponent";
+
+/// Prozess und ob gerade gespielt wird.
 type Want = Option<(u32, bool)>;
+
+/// Was über die eigene Figur bekannt ist.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Body {
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Augenhöhe, wie Minecraft sie führt.
+    pub eye: Option<[f32; 3]>,
+    /// Blöcke je Sekunde.
+    pub speed: Option<f32>,
+    pub dimension: Option<i32>,
+    pub dead: Option<bool>,
+    /// Eigene Welt: Dann führt das Spiel ein zweites Verzeichnis der Bausteine für die eingebaute Welt.
+    pub local: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Shared {
+    state: &'static str,
+    /// Stand der Position für das Menü.
+    place: &'static str,
+    body: Option<Body>,
+}
 
 pub struct TurnLink {
     jobs: Sender<Option<Want>>,
-    shared: Arc<Mutex<(&'static str, Option<f32>)>>,
+    shared: Arc<Mutex<Shared>>,
     last: Want,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -23,13 +53,12 @@ pub struct TurnLink {
 impl TurnLink {
     pub fn start() -> Self {
         let (jobs, inbox) = channel();
-        let shared = Arc::new(Mutex::new(("aus", None)));
+        let shared = Arc::new(Mutex::new(Shared { state: "aus", place: "aus", body: None }));
         let s = shared.clone();
         let thread = std::thread::spawn(move || Worker::new(s).run(inbox));
         Self { jobs, shared, last: None, thread: Some(thread) }
     }
 
-    /// Prozess und ob gerade gespielt wird.
     pub fn want(&mut self, want: Want) {
         if want != self.last {
             self.last = want;
@@ -37,13 +66,26 @@ impl TurnLink {
         }
     }
 
+    fn get(&self) -> Shared {
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn state(&self) -> &'static str {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).0
+        self.get().state
+    }
+
+    /// Stand der Position, der Dimension und des Tods.
+    pub fn place_state(&self) -> &'static str {
+        self.get().place
     }
 
     /// Grad wie auf einem Kompass: 0 ist Norden, 90 Osten.
     pub fn degrees(&self) -> Option<f32> {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.get().body.map(|b| compass(b.yaw))
+    }
+
+    pub fn body(&self) -> Option<Body> {
+        self.get().body
     }
 }
 
@@ -56,19 +98,43 @@ impl Drop for TurnLink {
     }
 }
 
+/// Speicher der weiteren Werte; fehlt einer, fehlt nur dieser Wert.
+#[derive(Clone, Copy, Debug)]
+struct Stores {
+    position: Option<Store>,
+    dimension: Option<Store>,
+    dead: Option<Store>,
+    local: Option<bool>,
+}
+
 struct Worker {
-    shared: Arc<Mutex<(&'static str, Option<f32>)>>,
+    shared: Arc<Mutex<Shared>>,
     want: Want,
     reader: Option<Reader>,
     types: Option<Types>,
     own: Option<Own>,
+    /// Beschreibungen der weiteren Bausteine; je Spielstart.
+    infos: Option<[Option<u64>; 3]>,
+    stores: Option<Stores>,
     next: Instant,
     wait: Duration,
+    last: Option<([f32; 3], Instant)>,
 }
 
 impl Worker {
-    fn new(shared: Arc<Mutex<(&'static str, Option<f32>)>>) -> Self {
-        Self { shared, want: None, reader: None, types: None, own: None, next: Instant::now(), wait: FIRST }
+    fn new(shared: Arc<Mutex<Shared>>) -> Self {
+        Self {
+            shared,
+            want: None,
+            reader: None,
+            types: None,
+            own: None,
+            infos: None,
+            stores: None,
+            next: Instant::now(),
+            wait: FIRST,
+            last: None,
+        }
     }
 
     fn run(mut self, inbox: Receiver<Option<Want>>) {
@@ -78,19 +144,29 @@ impl Worker {
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Some(w)) => {
                     if w.map(|w| w.0) != self.want.map(|w| w.0) {
-                        (self.reader, self.types, self.own) = (None, None, None);
+                        (self.reader, self.types, self.own, self.infos, self.stores) = (None, None, None, None, None);
                         (self.next, self.wait) = (Instant::now(), FIRST);
                     }
                     self.want = w;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let now = self.step();
-            *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = now;
+            let (state, body) = self.step();
+            let place = self.place_state(body.as_ref());
+            *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = Shared { state, place, body };
         }
     }
 
-    fn step(&mut self) -> (&'static str, Option<f32>) {
+    fn place_state(&self, body: Option<&Body>) -> &'static str {
+        match (body, &self.stores) {
+            (Some(b), _) if b.eye.is_some() => "läuft",
+            (_, Some(s)) if s.position.is_none() => "Position nicht eindeutig gefunden",
+            _ if self.infos.is_some_and(|i| i[0].is_none()) => "passt nicht zu dieser Spielversion",
+            _ => "wird in der Welt gesucht",
+        }
+    }
+
+    fn step(&mut self) -> (&'static str, Option<Body>) {
         let Some((pid, playing)) = self.want else { return ("aus", None) };
         if self.reader.is_none() {
             self.reader = Reader::open_for_scan(pid).ok();
@@ -98,9 +174,18 @@ impl Worker {
         let Some(r) = &self.reader else { return ("Spiel nicht lesbar", None) };
         if let Some(o) = &self.own {
             match o.read(r) {
-                Some((_, yaw)) => return ("läuft", Some(compass(yaw))),
+                Some((pitch, yaw)) => {
+                    if self.stores.is_none() {
+                        self.stores = Some(find_stores(r, o, self.infos.unwrap_or_default()));
+                    }
+                    let body = self.body(pitch, yaw);
+                    return ("läuft", Some(body));
+                }
                 // Welt gewechselt oder verlassen.
-                None => (self.own, self.next, self.wait) = (None, Instant::now() + FIRST, FIRST),
+                None => {
+                    (self.own, self.stores, self.last) = (None, None, None);
+                    (self.next, self.wait) = (Instant::now() + FIRST, FIRST);
+                }
             }
         }
         if playing && Instant::now() >= self.next {
@@ -108,6 +193,7 @@ impl Worker {
                 && let Ok((base, image)) = gamemem::image(pid)
             {
                 self.types = rotation::types(base, &image);
+                self.infos = Some([POSITION, DIMENSION, DEAD].map(|n| rotation::info_of(base, &image, n)));
                 if self.types.is_none() {
                     // Die Namen ändern sich im laufenden Spiel nicht mehr.
                     (self.next, self.wait) = (Instant::now() + SLOWEST, SLOWEST);
@@ -123,6 +209,52 @@ impl Worker {
         }
         ("wird in der Welt gesucht", None)
     }
+
+    fn body(&mut self, pitch: f32, yaw: f32) -> Body {
+        let (Some(r), Some(o), Some(s)) = (&self.reader, &self.own, &self.stores) else {
+            return Body { yaw, pitch, ..Default::default() };
+        };
+        let eye = s.position.and_then(|p| o.value(r, &p, 12)).and_then(|v| position(&v));
+        let now = Instant::now();
+        // Aus zwei Messungen, mindestens 100 ms auseinander.
+        let speed = match (eye, self.last) {
+            (Some(e), Some((before, at))) if now - at >= Duration::from_millis(100) => {
+                let d = ((e[0] - before[0]).powi(2) + (e[2] - before[2]).powi(2)).sqrt();
+                self.last = Some((e, now));
+                Some(d / (now - at).as_secs_f32())
+            }
+            (Some(e), None) => {
+                self.last = Some((e, now));
+                None
+            }
+            _ => None,
+        };
+        let dimension = s
+            .dimension
+            .and_then(|d| o.value(r, &d, 4))
+            .map(|v| i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+            .filter(|d| (0..=2).contains(d));
+        let dead = s.dead.and_then(|d| o.has(r, &d));
+        Body { yaw, pitch, eye, speed, dimension, dead, local: s.local }
+    }
+}
+
+fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 3]) -> Stores {
+    let names = [POSITION, DIMENSION, DEAD];
+    let wanted: Vec<(&str, u64)> = names.iter().zip(infos).filter_map(|(n, i)| Some((*n, i?))).collect();
+    let (found, local) = o.stores(r, &wanted);
+    let get = |name: &str| wanted.iter().position(|w| w.0 == name).and_then(|k| found[k]);
+    // Ohne Position sagt die Zahl der Verzeichnisse nichts.
+    let local = local.filter(|_| wanted.first().is_some_and(|w| w.0 == POSITION));
+    Stores { position: get(POSITION), dimension: get(DIMENSION), dead: get(DEAD), local }
+}
+
+/// Drei Zahlen, wie sie in einer Welt vorkommen können.
+fn position(v: &[u8]) -> Option<[f32; 3]> {
+    let f = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+    let p = [f(0), f(4), f(8)];
+    let sane = p.iter().all(|c| c.is_finite() && c.abs() < 3.0e7) && (-128.0..1024.0).contains(&p[1]);
+    sane.then_some(p)
 }
 
 /// Minecraft zählt von Süden aus über Westen.
@@ -139,5 +271,14 @@ mod tests {
         for (yaw, want) in [(180.0, 0.0), (-180.0, 0.0), (-90.0, 90.0), (0.0, 180.0), (90.0, 270.0)] {
             assert_eq!(compass(yaw), want);
         }
+    }
+
+    #[test]
+    fn nur_glaubhafte_positionen() {
+        let bytes = |p: [f32; 3]| p.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(position(&bytes([-246.2, 70.6, -312.8])), Some([-246.2, 70.6, -312.8]));
+        assert_eq!(position(&bytes([f32::NAN, 70.0, 0.0])), None);
+        assert_eq!(position(&bytes([0.0, 5000.0, 0.0])), None);
+        assert_eq!(position(&bytes([4.0e7, 70.0, 0.0])), None);
     }
 }

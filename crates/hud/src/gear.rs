@@ -151,6 +151,36 @@ pub fn counts(wanted: &str, stacks: &[(&str, u32)]) -> Vec<Row> {
     names.map(row).take(8).collect()
 }
 
+/// Warnungen: getragene Rüstung, die unter `below` Prozent fällt, und die Zahl der Totems. (Platz, Name, Schaden)
+pub fn warnings(worn: &[(u64, &str, i32)], totems: u32, below: u8) -> Vec<Row> {
+    const PARTS: [(Icon, &str); 4] =
+        [(Icon::Helmet, "Helm"), (Icon::Chestplate, "Brustpanzer"), (Icon::Leggings, "Hose"), (Icon::Boots, "Schuhe")];
+    let mut rows: Vec<Row> = worn
+        .iter()
+        .filter_map(|(slot, name, damage)| {
+            let most = most(name)?;
+            let left = (most - damage).clamp(0, most);
+            let part = left * 100 / most;
+            let (icon, what) = PARTS.get(*slot as usize).copied().unwrap_or((Icon::Chest, "Rüstung"));
+            (part <= below as i32).then(|| Row {
+                icon,
+                color: 0xFF5555,
+                picture: game_icons::get().and_then(|g| g.item(name)),
+                text: format!("{} {part} %", lang::t(what)),
+            })
+        })
+        .collect();
+    if totems > 0 {
+        let (color, text) = match totems {
+            1 => (0xFF5555, lang::t("Letztes Totem").to_string()),
+            n => (0xFFD84A, format!("{}  {n}", lang::t("Totems"))),
+        };
+        let picture = game_icons::get().and_then(|g| g.item("totem_of_undying"));
+        rows.push(Row { icon: Icon::Bag, color, picture, text });
+    }
+    rows
+}
+
 /// Höhe einer Zeile bei Größe 1.
 pub const ROW: f32 = 30.0;
 
@@ -186,6 +216,18 @@ pub fn draw(at: Rect, size: (f32, f32), style: &Style, rows: &[Row], out: &mut V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnt_nur_unter_der_grenze() {
+        // Diamanthelm hält 363: 330 Schaden lassen 9 %.
+        let worn = [(0, "diamond_helmet", 330), (1, "diamond_chestplate", 10), (2, "unbekannt", 999)];
+        let rows = warnings(&worn, 0, 10);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].text.ends_with("9 %") && rows[0].icon == Icon::Helmet);
+        assert_eq!(warnings(&[], 1, 10)[0].color, 0xFF5555);
+        assert!(warnings(&[], 3, 10)[0].text.ends_with('3'));
+        assert!(warnings(&[], 0, 10).is_empty());
+    }
 
     #[test]
     fn haltbarkeit_und_namen() {

@@ -8,6 +8,7 @@ pub mod chat_input;
 pub mod color;
 pub mod compass;
 pub mod crosshair;
+pub mod debug;
 pub mod editor;
 pub mod game_icons;
 pub mod gear;
@@ -19,6 +20,7 @@ pub mod symbols;
 pub mod tab_list;
 pub mod ui;
 pub mod wire;
+pub mod world;
 pub mod zoom;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,6 +171,9 @@ pub const SHEET_ICONS: u8 = 1;
 /// Aus der Installation des Nutzers.
 pub const SHEET_GAME: u8 = 2;
 pub const SHEET_WARN: u8 = 3;
+/// Vorschaubilder der Screenshots; ihre Tafel liegt auf einer Seite, die es als Zeichen nicht gibt (Ersatzzeichen).
+pub const SHEET_PHOTO: u8 = 4;
+pub const PHOTO_PAGE: u8 = 0xD8;
 
 /// Design-Tokens des Mett Launchers.
 pub mod theme {
@@ -207,6 +212,11 @@ pub enum Kind {
     Potions,
     Items,
     Direction,
+    Debug,
+    Waypoints,
+    ChunkBorders,
+    Warnings,
+    Pinned,
 }
 
 /// Übliche Größe eines Textfelds; alle sind gleich hoch.
@@ -217,7 +227,7 @@ const TEXT_HEIGHT: f32 = 24.0;
 const TEXT_SCALE: f32 = 1.25;
 
 impl Kind {
-    pub const ALL: [Kind; 21] = [
+    pub const ALL: [Kind; 26] = [
         Kind::Keystrokes,
         Kind::Cps,
         Kind::Clock,
@@ -239,6 +249,11 @@ impl Kind {
         Kind::Potions,
         Kind::Items,
         Kind::Direction,
+        Kind::Debug,
+        Kind::Waypoints,
+        Kind::ChunkBorders,
+        Kind::Warnings,
+        Kind::Pinned,
     ];
 
     pub fn name(self) -> &'static str {
@@ -264,12 +279,28 @@ impl Kind {
             Kind::Potions => "Effekte",
             Kind::Items => "Gegenstandszähler",
             Kind::Direction => "Blickrichtung",
+            Kind::Debug => "F3-Menü",
+            Kind::Waypoints => "Wegpunkte",
+            Kind::ChunkBorders => "Chunk-Grenzen",
+            Kind::Warnings => "Warnungen",
+            Kind::Pinned => "Angepinnte Server",
         }
     }
 
     /// Hat einen Platz auf dem Bildschirm, den man verschieben kann.
     pub fn placed(self) -> bool {
-        !matches!(self, Kind::Zoom | Kind::Players | Kind::AppleSkin | Kind::Crosshair | Kind::Fullbright)
+        !matches!(
+            self,
+            Kind::Zoom
+                | Kind::Players
+                | Kind::AppleSkin
+                | Kind::Crosshair
+                | Kind::Fullbright
+                | Kind::Debug
+                | Kind::Waypoints
+                | Kind::ChunkBorders
+                | Kind::Pinned
+        )
     }
 
     /// Bildschirmpixel je Maßeinheit: der Chat rechnet in Java-Pixeln, alles andere in Windows-Skalierung.
@@ -284,7 +315,7 @@ impl Kind {
 
     /// Ein Feld mit einer Zeile Text.
     pub fn label(self) -> bool {
-        let many = matches!(self, Kind::Armor | Kind::Potions | Kind::Items | Kind::Direction);
+        let many = matches!(self, Kind::Armor | Kind::Potions | Kind::Items | Kind::Direction | Kind::Warnings);
         self.placed() && !many && !matches!(self, Kind::Keystrokes | Kind::Chat)
     }
 
@@ -295,6 +326,7 @@ impl Kind {
             // Vier Zeilen.
             Kind::Armor => (82.0, 22.0),
             Kind::Potions | Kind::Items => (190.0, 4.0 * gear::ROW),
+            Kind::Warnings => (190.0, 2.0 * gear::ROW),
             Kind::Direction => compass::SIZE,
             // Längere Texte brauchen mehr Platz.
             Kind::System | Kind::Music | Kind::Note => (290.0, LABEL.1),

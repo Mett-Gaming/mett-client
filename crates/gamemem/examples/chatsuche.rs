@@ -30,6 +30,15 @@ fn main() -> windows::core::Result<()> {
                     continue;
                 }
                 seen += 1;
+                // Umgebung nur mit `zeigen` als drittem Argument, nur für das eigene Testwort.
+                if std::env::args().nth(3).as_deref() == Some("zeigen") {
+                    let from = i.saturating_sub(48);
+                    let near: String = buf[from..(i + 48).min(buf.len())]
+                        .iter()
+                        .map(|b| if (0x20..0x7f).contains(b) { *b as char } else { '.' })
+                        .collect();
+                    println!("{:#x}: {near}", start + i);
+                }
                 // Kurze Texte stehen direkt in der Nachricht.
                 let Some(at) = (start + i).checked_sub(chat::TEXT_AT) else { continue };
                 if let Some(m) = chat::parse(at, &read).filter(|m| m.text == word) {

@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Eingaben aus dem Spiel liegen bereit.
 pub const WM_EVENTS: u32 = WM_APP + 3;
 const PLUGIN: &str = "hud";
+const PHOTO_SLOT: usize = Client::SHEETS - 1;
 
 struct Shared {
     link: RwLock<Option<Client>>,
@@ -30,6 +31,7 @@ pub struct Screen {
     tries: u32,
     last: Vec<u8>,
     symbols: Arc<Symbols>,
+    photos: Option<hud::symbols::Sheet>,
     seen: Option<(u32, Instant)>,
 }
 
@@ -64,6 +66,7 @@ impl Screen {
             tries: 0,
             last: vec![],
             symbols: Arc::default(),
+            photos: None,
             seen: None,
         }
     }
@@ -100,6 +103,7 @@ impl Screen {
         self.next = Instant::now() + Duration::from_secs(10);
         self.last.clear();
         self.symbols = Arc::default();
+        self.photos = None;
         let (plugins, shared) = (self.plugins.clone(), self.shared.clone());
         // Laden kann dauern; das Fenster bleibt dabei bedienbar.
         self.loading = Some(std::thread::spawn(move || {
@@ -144,13 +148,28 @@ impl Screen {
         }
         let sent = self.link(|l| {
             let mut sheets = new.0.values();
-            (0..Client::SHEETS).all(|slot| match sheets.next() {
+            // Der letzte Platz gehört den Vorschaubildern.
+            (0..PHOTO_SLOT).all(|slot| match sheets.next() {
                 Some(s) => l.send_sheet(slot, s.id, s.side, &s.pixels),
                 None => l.send_sheet(slot, 0, 0, &[]),
             })
         });
         if sent == Some(true) {
             self.symbols = new.clone();
+        }
+    }
+
+    /// Vorschaubilder der Screenshots ins Plugin legen, nur bei Änderungen.
+    pub fn show_photos(&mut self, sheet: Option<&hud::symbols::Sheet>) {
+        if sheet == self.photos.as_ref() {
+            return;
+        }
+        let sent = self.link(|l| match sheet {
+            Some(s) => l.send_sheet(PHOTO_SLOT, s.id, s.side, &s.pixels),
+            None => l.send_sheet(PHOTO_SLOT, 0, 0, &[]),
+        });
+        if sent == Some(true) {
+            self.photos = sheet.cloned();
         }
     }
 

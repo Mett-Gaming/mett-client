@@ -57,14 +57,7 @@ fn list(b: &[u8], o: usize, size: u64) -> Option<(u64, usize)> {
 pub fn types(base: u64, image: &[u8]) -> Option<Types> {
     let mut infos = [(0, 0); 2];
     for (k, name) in NAMES.iter().enumerate() {
-        let full = [PREFIX.as_bytes(), name.as_bytes(), b"]\0"].concat();
-        let at = base + (once(image, &full)? + PREFIX.len()) as u64;
-        let hash = name.bytes().fold(0x811C_9DC5u32, |h, c| (h ^ c as u32).wrapping_mul(0x0100_0193));
-        let mut hits = (8..image.len().saturating_sub(16)).step_by(8).filter(|o| {
-            long(image, *o) == at && long(image, o + 8) == name.len() as u64 && long(image, o - 8) >> 32 == hash as u64
-        });
-        let (first, None) = (hits.next()?, hits.next()) else { return None };
-        infos[k] = (base + first as u64 - 8, hash);
+        infos[k] = (info_of(base, image, name)?, name_hash(name));
     }
     Some(Types { infos, image: (base, base + image.len() as u64) })
 }
@@ -248,6 +241,172 @@ impl Own {
     }
 }
 
+/// Weiterer Baustein derselben Art. Seine Beschreibung steht an derselben Stelle wie bei der Blickrichtung.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Store {
+    at: u64,
+    info: u64,
+}
+
+/// Beschreibung eines weiteren Bausteins über seinen Namen. Genau eine, mit passender Kennung.
+pub fn info_of(base: u64, image: &[u8], name: &str) -> Option<u64> {
+    let full = [PREFIX.as_bytes(), name.as_bytes(), b"] "].concat();
+    let at = base + (once(image, &full)? + PREFIX.len()) as u64;
+    let hash = name_hash(name);
+    let mut hits = (8..image.len().saturating_sub(16)).step_by(8).filter(|o| {
+        long(image, *o) == at && long(image, o + 8) == name.len() as u64 && long(image, o - 8) >> 32 == hash as u64
+    });
+    let (first, None) = (hits.next()?, hits.next()) else { return None };
+    Some(base + first as u64 - 8)
+}
+
+fn name_hash(name: &str) -> u32 {
+    name.bytes().fold(0x811C_9DC5u32, |h, c| (h ^ c as u32).wrapping_mul(0x0100_0193))
+}
+
+impl Own {
+    /// Der eine Speicher mit dieser Beschreibung, im Aufbau wie die anderen.
+    pub fn store(&self, r: &Reader, name: &str, info: u64) -> Option<Store> {
+        self.stores(r, &[(name, info)]).0[0]
+    }
+
+    /// Mehrere Speicher mit nur zwei Suchen im Speicher, statt zwei je Name. Gibt es zu einem Namen mehrere (eine
+    /// eingebaute Welt hat ein zweites Verzeichnis), zählt der im Verzeichnis der eigenen Figur. Dazu: Gibt es zum
+    /// ersten Namen zwei, ist es eine eigene Welt.
+    pub fn stores(&self, r: &Reader, wanted: &[(&str, u64)]) -> (Vec<Option<Store>>, Option<bool>) {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let infos: Vec<u64> = wanted.iter().map(|w| w.1).collect();
+        let spots: Vec<(usize, u64)> = r.scan(&|at, b| {
+            let words = b.as_chunks::<8>().0.iter().enumerate();
+            let hit = |(i, w): (usize, &[u8; 8])| {
+                let k = infos.iter().position(|x| *x == u64::from_le_bytes(*w))?;
+                Some((k, (at + i * 8) as u64))
+            };
+            words.filter_map(hit).collect()
+        });
+        let all: Vec<Vec<u64>> = (0..wanted.len())
+            .map(|k| {
+                let mine = spots.iter().filter(|s| s.0 == k).filter_map(|s| s.1.checked_sub(self.info));
+                mine.filter(|s| self.looks_like_store(read, *s)).collect()
+            })
+            .collect();
+        let local = all.first().map(Vec::len).filter(|n| (1..=2).contains(n)).map(|n| n == 2);
+        let mut out: Vec<Option<Store>> = all
+            .iter()
+            .zip(wanted)
+            .map(|(a, w)| if let [one] = a[..] { Some(Store { at: one, info: w.1 }) } else { None })
+            .collect();
+        let open: Vec<usize> =
+            (0..wanted.len()).filter(|k| out[*k].is_none() && (2..=8).contains(&all[*k].len())).collect();
+        if open.is_empty() {
+            return (out, local);
+        }
+        let hashes: Vec<u32> = wanted.iter().map(|w| name_hash(w.0)).collect();
+        let me_id = self.types.infos[LOCAL].1;
+        let nodes: Vec<(u64, u64, Option<usize>)> = r.scan(&|at, b| {
+            let pairs = b.as_chunks::<8>().0.windows(2).enumerate();
+            pairs
+                .filter_map(|(i, w)| {
+                    let (id, store) = (u64::from_le_bytes(w[0]) as u32, u64::from_le_bytes(w[1]));
+                    if id == me_id && store == self.stores[LOCAL] {
+                        return Some(((at + i * 8) as u64, store, None));
+                    }
+                    let k = *open.iter().find(|k| hashes[**k] == id && all[**k].contains(&store))?;
+                    Some(((at + i * 8) as u64, store, Some(k)))
+                })
+                .collect()
+        });
+        let [me] = nodes.iter().filter(|n| n.2.is_none()).collect::<Vec<_>>()[..] else { return (out, local) };
+        for k in open {
+            let near: Vec<u64> = nodes
+                .iter()
+                .filter(|n| n.2 == Some(k) && together(read, &self.types, me.0, n.0))
+                .map(|n| n.1)
+                .collect();
+            if let [one] = near[..] {
+                out[k] = Some(Store { at: one, info: wanted[k].1 });
+            }
+        }
+        (out, local)
+    }
+
+    fn looks_like_store(&self, read: Read, at: u64) -> bool {
+        let mut b = [0u8; SPAN];
+        read(at, &mut b)
+            && (self.types.image.0..self.types.image.1).contains(&long(&b, 0))
+            && (list(&b, self.list as usize, 4).is_some() || long(&b, self.list as usize) == 0)
+    }
+
+    /// Alle Speicher, die so aussehen. Für die Entwicklung offen.
+    pub fn stores_of(&self, r: &Reader, info: u64) -> Vec<u64> {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let spots = r.scan(&|at, b| {
+            let words = b.as_chunks::<8>().0.iter().enumerate();
+            words.filter(|(_, w)| u64::from_le_bytes(**w) == info).map(|(i, _)| (at + i * 8) as u64).collect()
+        });
+        spots
+            .into_iter()
+            .filter_map(|s| s.checked_sub(self.info))
+            .filter(|s| {
+                let mut b = [0u8; SPAN];
+                read(*s, &mut b)
+                    && (self.types.image.0..self.types.image.1).contains(&long(&b, 0))
+                    && (list(&b, self.list as usize, 4).is_some() || long(&b, self.list as usize) == 0)
+            })
+            .collect()
+    }
+
+    /// Wo die eigene Figur in diesem Speicher steht, und wie viele es sind. Für die Entwicklung offen.
+    pub fn place_in(&self, r: &Reader, store: u64) -> Option<(usize, usize)> {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let mut b = [0u8; SPAN];
+        read(store, &mut b).then_some(())?;
+        place(read, &b, self.list, self.me(read)?)
+    }
+
+    /// Hat die eigene Figur diesen Baustein? `None`, wenn etwas nicht mehr stimmt.
+    pub fn has(&self, r: &Reader, s: &Store) -> Option<bool> {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let b = self.bytes(read, s)?;
+        let me = self.me(read)?;
+        // Leer heißt: niemand hat ihn.
+        if long(&b, self.list as usize) == 0 {
+            return Some(false);
+        }
+        Some(place(read, &b, self.list, me).is_some())
+    }
+
+    /// `size` Byte des Werts der eigenen Figur. `None`, wenn sie ihn nicht hat oder etwas nicht mehr stimmt.
+    pub fn value(&self, r: &Reader, s: &Store, size: usize) -> Option<Vec<u8>> {
+        let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+        let b = self.bytes(read, s)?;
+        let (at, n) = place(read, &b, self.list, self.me(read)?)?;
+        let (pages, count) = list(&b, self.pages as usize, 8)?;
+        if at >= n.div_ceil(count).next_power_of_two() && count > 1 {
+            return None;
+        }
+        let mut v = vec![0u8; size];
+        read(word(read, pages)?.checked_add((at * size) as u64)?, &mut v).then_some(v)
+    }
+
+    fn bytes(&self, read: Read, s: &Store) -> Option<[u8; SPAN]> {
+        let mut b = [0u8; SPAN];
+        let ok = read(s.at, &mut b)
+            && (self.types.image.0..self.types.image.1).contains(&long(&b, 0))
+            && long(&b, self.info as usize) == s.info;
+        ok.then_some(b)
+    }
+
+    /// Die eigene Figur: der einzige Eintrag im Speicher von `LocalPlayerComponent`.
+    fn me(&self, read: Read) -> Option<u32> {
+        let mut b = [0u8; SPAN];
+        if !read(self.stores[LOCAL], &mut b) || long(&b, self.info as usize) != self.types.infos[LOCAL].0 {
+            return None;
+        }
+        let (from, 1) = list(&b, self.list as usize, 4)? else { return None };
+        entity(read, from)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

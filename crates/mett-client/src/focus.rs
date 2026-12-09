@@ -42,6 +42,12 @@ pub fn options_file() -> Option<PathBuf> {
     found.max().map(|f| f.1)
 }
 
+/// Sichtfeld des Nutzers in Grad, wie es in der zuletzt benutzten Einstellungsdatei steht.
+pub fn user_fov() -> Option<f32> {
+    let text = fs::read_to_string(options_file()?).ok()?;
+    fov(&line(&text, crate::zoom_link::FOV)?).filter(|v| (30.0..=150.0).contains(v))
+}
+
 /// Im Zweifel ja.
 #[cfg(test)]
 fn pauses(options: &str) -> bool {

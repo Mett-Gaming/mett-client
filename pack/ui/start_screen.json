@@ -1,0 +1,33 @@
+{
+  "namespace": "start",
+
+  "mett_pinned": {
+    "type": "panel",
+    "size": [ "100%", 64 ],
+    "controls": [
+      {
+        "mett_pinned_bottom": {
+          "type": "image",
+          "texture": "textures/ui/mett_hover",
+          "size": [ "100%", 2 ],
+          "layer": 40,
+          "anchor_from": "bottom_left",
+          "anchor_to": "bottom_left"
+        }
+      }
+    ]
+  },
+
+  "main_buttons_panel/stacked_rows": {
+    "modifications": [
+      {
+        "array_name": "controls",
+        "operation": "insert_before",
+        "control_name": "play",
+        "value": [
+          { "mett_pinned@start.mett_pinned": {} }
+        ]
+      }
+    ]
+  }
+}

@@ -21,6 +21,9 @@ pub enum Action {
     Close,
     OpenFolder,
     CopyReport,
+    /// Screenshot mit dieser Nummer öffnen.
+    OpenPhoto(usize),
+    OpenPhotos,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +32,8 @@ pub enum Field {
     Name,
     Note,
     Items,
+    /// Adresse eines Servers zum Anpinnen.
+    PinHost,
 }
 
 struct Drag {
@@ -57,6 +62,18 @@ pub struct Editor {
     pub turn_state: &'static str,
     /// Gegenstände, Effekte.
     pub gear_states: [&'static str; 2],
+    /// Stand von Position und angepinnten Servern.
+    pub place_state: &'static str,
+    pub pin_state: &'static str,
+    /// Server, mit dem das Spiel gerade verbunden ist.
+    pub server: Option<String>,
+    /// Hier einen Wegpunkt setzen: Füße, Dimension, Welt. Nur, wo die Position benutzt werden darf.
+    pub here: Option<([f32; 3], i32, String)>,
+    /// Welt, deren Wegpunkte gezeigt werden.
+    pub world: Option<String>,
+    /// So viele Screenshots liegen auf der Tafel.
+    pub photos: usize,
+    pub(crate) pin_text: String,
     /// Sekunden, für bewegte Farben in der Vorschau.
     pub time: f32,
     pub(crate) picker: Option<Picker>,
@@ -140,6 +157,13 @@ impl Editor {
             bright_state: "aus",
             turn_state: "aus",
             gear_states: ["aus"; 2],
+            place_state: "aus",
+            pin_state: "aus",
+            server: None,
+            here: None,
+            world: None,
+            photos: 0,
+            pin_text: String::new(),
             time: 0.0,
             picker: None,
             design_menu: false,
@@ -194,8 +218,12 @@ impl Editor {
             Field::Name => &mut c.profile_mut().name,
             Field::Note => &mut c.profile_mut().note,
             Field::Items => &mut c.profile_mut().items,
+            Field::PinHost => &mut self.pin_text,
         };
-        let most = if field == Field::Items { 80 } else { 28 };
+        let most = match field {
+            Field::Items | Field::PinHost => 80,
+            _ => 28,
+        };
         match ch {
             '\u{8}' => {
                 text.pop();
@@ -641,12 +669,14 @@ mod tests {
     fn karte_schaltet_und_punkte_oeffnen_details() {
         let mut c = Config::default();
         let mut e = Editor::new(View::Full, None);
-        let r = card(&e, Kind::Fps);
+        // Weit oben in der Liste, damit die Karte ohne Rollen zu sehen ist.
+        let k = Kind::AppleSkin;
+        let r = card(&e, k);
         step(&mut e, &mut c, (r.x + 20.0, r.y + 20.0), true, true);
-        assert!(c.profile().modules[&Kind::Fps].enabled);
+        assert!(c.profile().modules[&k].enabled);
         let m = menu::more_rect(r, 1.0);
         step(&mut e, &mut c, (m.x + 10.0, m.y + 40.0), true, true);
-        assert!(e.page == Page::Detail(Kind::Fps) && c.profile().modules[&Kind::Fps].enabled);
+        assert!(e.page == Page::Detail(k) && c.profile().modules[&k].enabled);
     }
 
     #[test]

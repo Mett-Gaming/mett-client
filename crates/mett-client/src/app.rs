@@ -11,11 +11,13 @@ use crate::marker;
 use crate::named;
 use crate::panel_link::{Goal, PanelLink, State as PanelState, Want};
 use crate::ping_link::PingLink;
+use crate::pinned_link;
 use crate::players_link::{self, PlayersLink};
 use crate::plugins::Plugins;
 use crate::screen::Screen;
+use crate::shots::Shots;
 use crate::style_link::StyleLink;
-use crate::turn_link::TurnLink;
+use crate::turn_link::{Body, TurnLink};
 use crate::value_link::ValueLink;
 use crate::window;
 use crate::zoom_link::ZoomLink;
@@ -37,6 +39,12 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Sichtfeld im Bild gegenüber dem Wert in Minecrafts Einstellungen.
+const FOV_SCALE: f32 = 1.1;
+
+/// So oft wird im Hauptmenü nach dem Platz der angepinnten Server gesehen.
+const PIN_LOOK: Duration = Duration::from_millis(500);
 
 pub struct App {
     pub hwnd: HWND,
@@ -84,6 +92,27 @@ pub struct App {
     values: Option<ValueLink>,
     gear: Option<GearLink>,
     turn: Option<TurnLink>,
+    /// Platz der angepinnten Server im Fenster, und wann zuletzt nachgesehen.
+    pin_line: Option<pinned_link::Line>,
+    pin_looked: Option<Instant>,
+    /// Für die Diagnose: Klicks, davon auf einem Knopf, losgelassen auf demselben, Link geöffnet.
+    pin_counts: [u32; 4],
+    /// Gedrückte F3-Taste, und ob dabei eine zweite kam (F3+G).
+    f3: Option<bool>,
+    /// F3-Menü gerade an; gilt nur für diesen Spielstart.
+    debug_on: bool,
+    /// Zuletzt gesehen: tot.
+    was_dead: bool,
+    waypoint_held: bool,
+    /// Zuletzt war die eigene Figur bekannt, und wann sie verschwand.
+
+    /// Auf diesem angepinnten Server wurde gedrückt.
+    pin_armed: Option<usize>,
+    /// Sichtfeld aus Minecrafts Einstellungen, und wann es gelesen wurde.
+    fov: Option<(f32, Instant)>,
+    shots: Shots,
+    /// Zuletzt gezeichneter Stand der eigenen Figur.
+    drawn_body: Option<Body>,
     /// Zuletzt gezeichnete Richtung.
     drawn: Option<f32>,
     /// Tab wird beim Spielen gehalten.
@@ -152,6 +181,18 @@ impl App {
             values: plugins.clone().map(ValueLink::start),
             gear: plugins.is_some().then(GearLink::start),
             turn: plugins.is_some().then(TurnLink::start),
+            pin_line: None,
+            pin_looked: None,
+            pin_counts: [0; 4],
+            f3: None,
+            debug_on: false,
+            was_dead: false,
+            pin_armed: None,
+            waypoint_held: false,
+
+            fov: None,
+            shots: Shots::default(),
+            drawn_body: None,
             drawn: None,
             tab: false,
             link: plugins.map(ChatLink::start),
@@ -186,6 +227,8 @@ impl App {
         #[cfg(feature = "entwicklung")]
         crate::dev::tick(self);
         self.want();
+        self.track_death();
+        self.photos();
         self.follow();
         self.open_pending();
         self.chat_tick();
@@ -212,8 +255,343 @@ impl App {
     /// Damit sich der Kompass weich bewegt: öfter zeichnen, aber nur wenn er sich dreht.
     pub fn smooth(&mut self) {
         let now = self.turn.as_ref().filter(|_| self.shown && self.editor.is_none()).and_then(TurnLink::degrees);
-        if now.is_some() && now != self.drawn {
+        let body = self.world_view().then(|| self.body()).flatten();
+        if (now.is_some() && now != self.drawn) || (body.is_some() && body != self.drawn_body) {
             self.paint();
+        }
+    }
+
+    /// Wird gerade etwas in die Welt gezeichnet, das jeder Bewegung folgen muss?
+    fn world_view(&self) -> bool {
+        let debug = self.module(Kind::Debug) && self.debug_on;
+        self.shown
+            && self.editor.is_none()
+            && (debug || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders))
+    }
+
+    fn body(&self) -> Option<Body> {
+        self.turn.as_ref()?.body()
+    }
+
+    /// Module, die die eigene Position brauchen.
+    fn needs_place(&self) -> bool {
+        self.module(Kind::Debug) || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders)
+    }
+
+    /// Augenposition, wenn sie benutzt werden darf: in eigenen Welten immer, auf Servern nur mit Erlaubnis.
+    fn allowed_eye(&self, b: &Body) -> Option<[f32; 3]> {
+        let ok = b.local == Some(true) || (b.local == Some(false) && self.config.coords_on_servers);
+        b.eye.filter(|_| ok)
+    }
+
+    /// Wozu Wegpunkte gehören: eigene Welten zusammen, Server nach Adresse.
+    fn world_key(&self, b: &Body) -> Option<String> {
+        match b.local? {
+            true => Some("lokal".into()),
+            false => self.ping.as_ref()?.server().map(|ip| ip.to_string()),
+        }
+    }
+
+    /// Hier einen Wegpunkt setzen: Füße, Dimension, Welt.
+    fn here(&self) -> Option<([f32; 3], i32, String)> {
+        let b = self.body()?;
+        let eye = self.allowed_eye(&b)?;
+        Some(([eye[0], eye[1] - hud::world::EYE, eye[2]], b.dimension.unwrap_or(0), self.world_key(&b)?))
+    }
+
+    /// Beim Sterben den Ort merken, als Wegpunkt „Tod“; der vorige Todesort derselben Welt fällt weg.
+    fn track_death(&mut self) {
+        let dead = self.body().is_some_and(|b| b.dead == Some(true));
+        if dead
+            && !self.was_dead
+            && self.module(Kind::Waypoints)
+            && let Some((at, dimension, world)) = self.here()
+        {
+            let name = t("Tod");
+            self.config.waypoints.retain(|w| !(w.world == world && w.name == name));
+            crate::menu::add_waypoint(&mut self.config, at, dimension, world, Some(name));
+            self.save();
+            self.note("Todesort als Wegpunkt gespeichert");
+        }
+        self.was_dead = dead;
+    }
+
+    fn save(&mut self) {
+        if let Some(p) = &self.path {
+            self.save_failed = config::save(p, &self.config).is_err();
+        }
+    }
+
+    /// Kurze eigene Meldung im Chat.
+    fn note(&mut self, text: &str) {
+        self.notes.push(sources::Line { text: format!("§e{}", t(text)), at: Some(Instant::now()) });
+    }
+
+    /// Vorschaubilder nur, solange die Seite offen ist.
+    fn photos(&mut self) {
+        let open = self.editor.as_ref().is_some_and(|e| e.page == crate::menu::Page::Photos);
+        if !open {
+            return;
+        }
+        self.shots.update();
+        if let Some(s) = &mut self.screen {
+            s.show_photos(self.shots.sheet.as_ref());
+        }
+        let n = self.shots.list.len().min(crate::shots::MOST);
+        if let Some(e) = &mut self.editor {
+            e.photos = if self.shots.sheet.is_some() { n } else { 0 };
+        }
+    }
+
+    /// Sichtfeld höchstens alle fünf Sekunden aus der Datei.
+    fn fov(&mut self) -> f32 {
+        match self.fov {
+            Some((v, at)) if at.elapsed() < Duration::from_secs(5) => v,
+            _ => {
+                // Gemessen am 09.12.2026 mit zwei Blöcken an Chunk-Ecken: Bei 110 in der Datei zeichnet das Spiel mit
+                // etwa 121° senkrecht.
+                let v = focus::user_fov().unwrap_or(60.0) * FOV_SCALE;
+                self.fov = Some((v, Instant::now()));
+                v
+            }
+        }
+    }
+
+    /// Mauszeiger in Bildpunkten des Spielbilds.
+    fn cursor_in_frame(&self) -> Option<(f32, f32)> {
+        let size = self.screen.as_ref().and_then(Screen::size)?;
+        let area = client_area(self.game)?;
+        let mut p = POINT::default();
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        let (w, h) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+        Some(((p.x - area.left) as f32 * size.0 / w, (p.y - area.top) as f32 * size.1 / h))
+    }
+
+    /// Knöpfe der angepinnten Server, solange ihr Platz im Hauptmenü zu sehen ist.
+    fn pin_rows(&self) -> Vec<hud::Rect> {
+        // Auch ohne Fokus: Das Hauptmenü bleibt zu sehen, wenn ein anderes Fenster vorne ist.
+        if !self.module(Kind::Pinned) || self.editor.is_some() || !self.in_menu || self.config.pinned.is_empty() {
+            return vec![];
+        }
+        let (Some(line), Some(size), Some(area)) =
+            (self.pin_line, self.screen.as_ref().and_then(Screen::size), client_area(self.game))
+        else {
+            return vec![];
+        };
+        let scale = (size.0 / (area.right - area.left) as f32, size.1 / (area.bottom - area.top) as f32);
+        pinned_link::rows(line, scale, self.config.pinned.len())
+    }
+
+    fn pinned_draw(&self, out: &mut Vec<Draw>) {
+        let rows = self.pin_rows();
+        let cursor = self.cursor_in_frame();
+        let font = self.font.as_ref();
+        let none = hud::symbols::Symbols::default();
+        for (i, r) in rows.iter().enumerate() {
+            let Some(text) = self.config.pinned.get(i).map(|p| p.name.clone()) else { continue };
+            let u = r.h / (pinned_link::ROW - 4.0);
+            let hover = self.config.pinned.get(i).is_some() && cursor.is_some_and(|c| r.contains(c));
+            out.push(Draw::Box {
+                rect: *r,
+                radius: 0.0,
+                color: hud::rgb(if hover { 0x6B6B6B } else { 0x4A4A4A }, 0.95),
+            });
+            let border = if hover { 0xFFFFFF } else { 0x1E1E1E };
+            out.push(Draw::Outline { rect: *r, radius: 0.0, width: u, color: hud::rgb(border, 1.0) });
+            let w: f32 = text.chars().map(|c| font.map_or(6.0, |f| f.advance(c, &none))).sum::<f32>() * u;
+            let (x, y) = (r.x + (r.w - w) / 2.0, r.y + (r.h - 8.0 * u) / 2.0);
+            out.push(Draw::Game { x: x + u, y: y + u, unit: u, color: hud::rgb(0x3F3F3F, 1.0), text: text.clone() });
+            out.push(Draw::Game { x, y, unit: u, color: hud::rgb(0xFFFFFF, 1.0), text });
+        }
+    }
+
+    /// Klick auf einen angepinnten Server: dort drücken und loslassen.
+    fn pin_click(&mut self, flags: u32) {
+        if flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_LEFT_BUTTON_UP) == 0 {
+            return;
+        }
+        let rows = self.pin_rows();
+        let at = self.cursor_in_frame();
+        let hit = at.and_then(|c| rows.iter().position(|r| r.contains(c))).filter(|i| *i < self.config.pinned.len());
+        if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
+            self.pin_armed = hit;
+            self.pin_counts[0] += 1;
+            self.pin_counts[1] += hit.is_some() as u32;
+            return;
+        }
+        if let Some(i) = self.pin_armed.take()
+            && hit == Some(i)
+        {
+            let p = &self.config.pinned[i];
+            self.pin_counts[2] += 1;
+            self.pin_counts[3] += window::open(&pinned_link::url(&p.host, p.port)) as u32;
+        }
+    }
+
+    /// F3, F3+G und die Taste für Wegpunkte, nur beim Spielen.
+    fn world_key_event(&mut self, key: VIRTUAL_KEY, down: bool) {
+        if cursor_visible() {
+            return;
+        }
+        match key {
+            VK_F3 if down => {
+                self.f3.get_or_insert(false);
+            }
+            VK_F3 => {
+                if self.f3.take() == Some(false) && self.module(Kind::Debug) {
+                    self.debug_on = !self.debug_on;
+                }
+            }
+            VK_G if down && self.f3.is_some() => {
+                self.f3 = Some(true);
+                if let Some(m) = self.config.profile_mut().modules.get_mut(&Kind::ChunkBorders) {
+                    m.enabled = !m.enabled;
+                }
+                self.save();
+            }
+            k if down && k.0 == self.config.waypoint_key as u16 && k.0 != 0 && self.module(Kind::Waypoints) => {
+                // Gehaltene Taste zählt einmal.
+                if std::mem::replace(&mut self.waypoint_held, true) {
+                    return;
+                }
+                match self.here() {
+                    Some((at, dimension, world)) => {
+                        crate::menu::add_waypoint(&mut self.config, at, dimension, world, None);
+                        self.save();
+                        self.note("Wegpunkt gesetzt");
+                    }
+                    None => self.note("Wegpunkt geht hier nicht: Position unbekannt oder auf Servern aus"),
+                }
+            }
+            k if !down && k.0 == self.config.waypoint_key as u16 => self.waypoint_held = false,
+            _ => {}
+        }
+    }
+
+    /// Chunk-Grenzen, Wegpunkte und F3-Menü.
+    fn world(&mut self, screen: (f32, f32), dpi: f32, data: &sources::Snapshot, out: &mut Vec<Draw>) {
+        if self.editor.is_some() || (self.in_menu && self.chat_open.is_none()) {
+            return;
+        }
+        let Some(b) = self.body() else { return };
+        self.drawn_body = Some(b);
+        let fov = self.fov();
+        let eye = self.allowed_eye(&b);
+        let cam = eye.map(|e| hud::world::Camera { eye: e, yaw: b.yaw, pitch: b.pitch, fov, screen });
+        if let Some(c) = cam.as_ref().filter(|_| self.module(Kind::ChunkBorders)) {
+            hud::world::chunk_borders(c, dpi, out);
+        }
+        if let (Some(c), Some(world)) = (cam.as_ref().filter(|_| self.module(Kind::Waypoints)), self.world_key(&b)) {
+            let dim = b.dimension.unwrap_or(0);
+            let marks: Vec<hud::world::Mark> = self
+                .config
+                .waypoints
+                .iter()
+                .filter(|w| w.world == world && w.dimension == dim)
+                .map(|w| hud::world::Mark { name: w.name.clone(), at: w.at, color: w.color })
+                .collect();
+            hud::world::waypoints(c, &marks, dpi, out);
+        }
+        if self.module(Kind::Debug) && self.debug_on {
+            let (left, right) = self.debug_lines(&b, eye, screen, data);
+            let font = self.font.as_ref();
+            let symbols = &data.symbols;
+            let advance = |c: char| font.map_or(6.0, |f| f.advance(c, symbols));
+            hud::debug::draw(screen, java_chat::unit(screen), &left, &right, &advance, out);
+        }
+    }
+
+    fn debug_lines(
+        &self,
+        b: &Body,
+        eye: Option<[f32; 3]>,
+        screen: (f32, f32),
+        data: &sources::Snapshot,
+    ) -> (Vec<String>, Vec<String>) {
+        use hud::debug::fixed;
+        let version = game::version().unwrap_or("?".into());
+        let mut left = vec![
+            format!("Minecraft {version} (Mett-Client {})", env!("CARGO_PKG_VERSION")),
+            self.fps.map_or("… fps".into(), |f| format!("{f} fps")),
+            String::new(),
+        ];
+        match eye {
+            Some(e) => {
+                let feet = [e[0], e[1] - hud::world::EYE, e[2]];
+                let block = feet.map(|v| v.floor() as i32);
+                let (cx, cz) = hud::world::chunk_of(feet[0], feet[2]);
+                left.push(format!("XYZ: {} / {} / {}", fixed(feet[0], 3), fixed(feet[1], 5), fixed(feet[2], 3)));
+                left.push(format!("Block: {} {} {}", block[0], block[1], block[2]));
+                let inner = (block[0].rem_euclid(16), block[1].rem_euclid(16), block[2].rem_euclid(16));
+                left.push(format!(
+                    "Chunk: {} {} {} {} {} {} {}",
+                    inner.0,
+                    inner.1,
+                    inner.2,
+                    t("in"),
+                    cx,
+                    block[1].div_euclid(16),
+                    cz
+                ));
+            }
+            None if b.local == Some(false) => {
+                left.push(t("Koordinaten: auf Servern aus (im Mett-Menü erlauben)").into())
+            }
+            None => left.push(t("Koordinaten: …").into()),
+        }
+        let (name, axis) = hud::world::facing(b.yaw);
+        left.push(format!(
+            "{}: {} ({axis}) ({} / {})",
+            t("Richtung"),
+            t(name),
+            fixed(b.yaw.rem_euclid(360.0) - if b.yaw.rem_euclid(360.0) > 180.0 { 360.0 } else { 0.0 }, 1),
+            fixed(b.pitch, 1)
+        ));
+        if let Some(v) = b.speed {
+            left.push(format!("{}: {} {}", t("Tempo"), fixed(v, 2), t("Blöcke/s")));
+        }
+        if let Some(d) = b.dimension {
+            left.push(format!("{}: {}", t("Dimension"), t(crate::menu::dimension(d))));
+        }
+        left.push(String::new());
+        let ping = match &data.ping {
+            Reading::Ready(ms) => format!(" ({ms} ms)"),
+            _ => String::new(),
+        };
+        left.push(match (b.local, self.ping.as_ref().and_then(PingLink::server)) {
+            (Some(true), _) => t("Welt: eigene Welt").into(),
+            (_, Some(ip)) => format!("Server: {ip}{ping}"),
+            _ => t("Server: …").into(),
+        });
+        let mut right = vec![];
+        if let Reading::Ready(v) = &data.system {
+            right.push(format!("CPU: {} %", v.cpu));
+            right.push(format!("RAM: {} %", v.ram));
+            if let Some(g) = v.gpu {
+                right.push(format!("GPU: {g} %"));
+            }
+        }
+        right.push(String::new());
+        right.push(format!("{}: {} × {}", t("Bild"), screen.0 as u32, screen.1 as u32));
+        let lt = unsafe { GetLocalTime() };
+        right.push(format!("{}: {:02}:{:02}:{:02}", t("Uhrzeit"), lt.wHour, lt.wMinute, lt.wSecond));
+        let played = sources::clock_text(self.started.map_or(Duration::ZERO, |s| s.elapsed()));
+        right.push(format!("{}: {played}", t("Spielzeit")));
+        (left, right)
+    }
+
+    /// Warnungen: Rüstung unter der Grenze, und Totems.
+    fn warning_rows(&self, gear: &gear_link::View, sample: bool) -> Vec<hud::gear::Row> {
+        let below = self.config.warn_below;
+        match &gear.own {
+            Some(o) => {
+                let worn: Vec<(u64, &str, i32)> = o.worn.iter().map(|s| (s.slot, s.name.as_str(), s.damage)).collect();
+                let totem = |s: &&gamemem::inventory::Stack| s.name.ends_with("totem_of_undying");
+                let totems = o.main.iter().chain(&o.worn).filter(totem).map(|s| s.count as u32).sum();
+                hud::gear::warnings(&worn, totems, below)
+            }
+            None if sample => hud::gear::warnings(&[(0, "diamond_helmet", 340)], 2, below),
+            None => vec![],
         }
     }
 
@@ -252,7 +630,8 @@ impl App {
             s.want(java);
         }
         let style = self.style.as_ref().map_or("nur beim Start über den Mett Launcher", StyleLink::state);
-        let ping = self.watcher.pid().filter(|_| self.module(Kind::Ping)).map(|pid| (pid, playing));
+        let wanted = self.module(Kind::Ping) || self.needs_place() || self.module(Kind::Pinned);
+        let ping = self.watcher.pid().filter(|_| wanted).map(|pid| (pid, playing));
         if let Some(p) = &mut self.ping {
             p.want(ping);
         }
@@ -275,7 +654,7 @@ impl App {
             v.want(values);
         }
         let bright = self.values.as_ref().map_or("nur beim Start über den Mett Launcher", |v| v.state(0));
-        let items = self.module(Kind::Armor) || self.module(Kind::Items);
+        let items = self.module(Kind::Armor) || self.module(Kind::Items) || self.module(Kind::Warnings);
         let effects = self.module(Kind::Potions);
         let gear = self.watcher.pid().filter(|_| items || effects);
         let bar = self.module(Kind::Armor) && self.config.profile().armor.sticky;
@@ -289,10 +668,33 @@ impl App {
             _ if !self.config.chat_history => "aus",
             _ => self.history,
         };
-        let turn = self.watcher.pid().filter(|_| self.module(Kind::Direction)).map(|pid| (pid, playing));
+        // Die Figur sagt auch, ob eine Welt offen ist; ohne sie wird im Hauptmenü nach den angepinnten Servern gesehen.
+        let body = self.module(Kind::Direction) || self.needs_place() || self.module(Kind::Pinned);
+        let turn = self.watcher.pid().filter(|_| body).map(|pid| (pid, playing));
         if let Some(l) = &mut self.turn {
             l.want(turn);
         }
+        // Im Hauptmenü: Menü offen, keine Welt. Gesucht wird im Bild, ohne Speichersuche, und nur mit Minecraft vorne;
+        // sonst gilt der letzte Stand, denn ein anderes Fenster könnte davor liegen.
+        let menu = self.body().is_none() && self.in_menu && self.editor.is_none();
+        let front = self.in_front() && cursor_visible();
+        if menu && self.module(Kind::Pinned) && self.screen.is_some() {
+            if front && self.pin_looked.is_none_or(|t| t.elapsed() >= PIN_LOOK) {
+                self.pin_looked = Some(Instant::now());
+                self.pin_line = client_area(self.game).and_then(pinned_link::find);
+            }
+        } else {
+            self.pin_line = None;
+        }
+        let place_state = self.turn.as_ref().map_or("nur beim Start über den Mett Launcher", TurnLink::place_state);
+        let pin_state = match (self.screen.is_some(), self.pin_line) {
+            (false, _) => "nur beim Start über den Mett Launcher",
+            (_, Some(_)) => "läuft",
+            _ => "wird im Hauptmenü gesucht",
+        };
+        let server = self.ping.as_ref().and_then(PingLink::server).map(|ip| ip.to_string());
+        let here = self.here();
+        let world = self.body().and_then(|b| self.world_key(&b));
         let turn = self.turn.as_ref().map_or("nur beim Start über den Mett Launcher", TurnLink::state);
         let held = self.tab;
         let zoom = self.watcher.pid().filter(|_| self.module(Kind::Zoom)).map(|pid| (pid, self.config.zoom.sane()));
@@ -313,6 +715,11 @@ impl App {
             e.bright_state = bright;
             e.turn_state = turn;
             e.gear_states = gear;
+            e.place_state = place_state;
+            e.pin_state = pin_state;
+            e.server = server;
+            e.here = here;
+            e.world = world;
             e.time = self.born.elapsed().as_secs_f32();
             e.style_state = style;
             e.chat_state = state;
@@ -826,6 +1233,11 @@ impl App {
                     hud::gear::draw(at, kind.size(), style, &rows, &mut out);
                     continue;
                 }
+                Kind::Warnings => {
+                    let rows = self.warning_rows(&gear, sample);
+                    hud::gear::draw(at, kind.size(), style, &rows, &mut out);
+                    continue;
+                }
                 Kind::Cps => format!("{} | {} CPS", self.left.value(now), self.right.value(now)),
                 Kind::Clock => {
                     let t = unsafe { GetLocalTime() };
@@ -844,7 +1256,15 @@ impl App {
                 Kind::Note if p.note.is_empty() => t("Notiz").into(),
                 Kind::Note => p.note.clone(),
                 // Ohne Platz auf dem Bildschirm.
-                Kind::Zoom | Kind::Players | Kind::AppleSkin | Kind::Crosshair | Kind::Fullbright => {
+                Kind::Zoom
+                | Kind::Players
+                | Kind::AppleSkin
+                | Kind::Crosshair
+                | Kind::Fullbright
+                | Kind::Debug
+                | Kind::Waypoints
+                | Kind::ChunkBorders
+                | Kind::Pinned => {
                     continue;
                 }
             };
@@ -868,6 +1288,10 @@ impl App {
         if p.modules[&Kind::Crosshair].enabled {
             let time = self.born.elapsed().as_secs_f32();
             hud::crosshair::draw((screen.0 / 2.0, screen.1 / 2.0), &p.crosshair, dpi, time, &mut out);
+        }
+        self.world(screen, dpi, &data, &mut out);
+        if self.editor.is_none() {
+            self.pinned_draw(&mut out);
         }
         // Nicht in Menüs: Dort verdeckt das Spiel seine Leisten.
         if self.editor.is_none()
@@ -972,8 +1396,21 @@ impl App {
                         e.note = hud::lang::t(text).into();
                     }
                 }
+                Action::OpenPhoto(i) => {
+                    if let Some(shot) = self.shots.list.get(i) {
+                        window::open(&shot.path.to_string_lossy());
+                    }
+                }
+                Action::OpenPhotos => {
+                    if let Some(dir) = self.shots.folder() {
+                        window::open(&dir.to_string_lossy());
+                    }
+                }
                 Action::None => {}
             }
+        } else {
+            // Die Knöpfe gehören ins Hauptmenü, auch wenn das HUD dort ausgeblendet ist.
+            self.pinned_draw(&mut scene);
         }
         if let Some(s) = &mut self.screen {
             s.show(&scene);
@@ -1012,6 +1449,49 @@ impl App {
         // Wartende Nachrichten suchen das Modell auch, solange Minecraft nicht vorne ist.
         self.link.as_ref().ok_or("Chat-Verbindung fehlt")?.send(text);
         Ok(())
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_debug(&mut self, on: bool) {
+        self.debug_on = on;
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_pin(&mut self, text: &str) -> Result<(), String> {
+        if text == "-" {
+            self.config.pinned.clear();
+        } else if self.config.pinned.len() < config::MOST_PINNED {
+            self.config.pinned.push(config::Pinned::parse(text).ok_or("Adresse nicht erkannt")?);
+        }
+        self.save();
+        Ok(())
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_waypoint(&mut self) -> Result<(), String> {
+        let (at, dimension, world) = self.here().ok_or("Position nicht bekannt")?;
+        crate::menu::add_waypoint(&mut self.config, at, dimension, world, None);
+        self.save();
+        Ok(())
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_body(&self) -> String {
+        let place = self.turn.as_ref().map_or("aus", TurnLink::place_state);
+        let pin = format!("{} Klicks {:?}", if self.pin_line.is_some() { "läuft" } else { "gesucht" }, self.pin_counts);
+        let slot = self.pin_line;
+        format!(
+            "Figur {:?}
+Position: {place}
+Welt {:?}
+Platz im Menü: {pin} {slot:?} Knöpfe {:?}
+im Menü {} FOV {:?}",
+            self.body(),
+            self.body().and_then(|b| self.world_key(&b)),
+            self.pin_rows(),
+            self.in_menu,
+            self.fov,
+        )
     }
 
     #[cfg(feature = "entwicklung")]
@@ -1082,7 +1562,9 @@ im Spiel: {}, angezeigt: {}",
             self.shift(unsafe { raw.data.keyboard });
         }
         if raw.header.dwType == RIM_TYPEMOUSE.0 && self.editor.is_none() {
-            self.menu_click(unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags } as u32);
+            let flags = unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags } as u32;
+            self.menu_click(flags);
+            self.pin_click(flags);
         }
         // Tasten für andere Fenster gehen uns nichts an.
         if !self.shown || self.editor.is_some() || !self.in_front() {
@@ -1115,7 +1597,10 @@ im Spiel: {}, angezeigt: {}",
                 VK_S => self.keys.s = down,
                 VK_D => self.keys.d = down,
                 VK_SPACE => self.keys.space = down,
-                key => self.stopwatch_key(key, down),
+                key => {
+                    self.stopwatch_key(key, down);
+                    self.world_key_event(key, down);
+                }
             }
         }
         if self.keys != before {
