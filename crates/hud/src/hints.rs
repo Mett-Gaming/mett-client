@@ -406,7 +406,7 @@ impl Hints {
         let width = |s: &str| s.chars().map(advance).sum::<f32>();
         let rect = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * unit, y: y * unit, w: w * unit, h: h * unit };
         let fill = |r: Rect, alpha: f32, color: u32| Draw::Box { rect: r, radius: 0.0, color: rgb(color, alpha) };
-        let line = |t: &str, color: u32| [Segment { color, text: t.to_owned() }];
+        let line = |t: &str, color: u32| [Segment { color, text: t.to_owned(), bold: false }];
         let x = |wide: f32| input.x(self.start, advance).clamp(0.0, (w - wide).max(0.0));
         if self.open() {
             let rows = self.list.len().min(ROWS);

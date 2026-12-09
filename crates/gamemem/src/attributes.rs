@@ -45,6 +45,10 @@ fn float(b: &[u8], o: usize) -> f32 {
 
 /// Texte im Arbeitsspeicher, dann ihre Namensobjekte im Programm. Je Name genau eines.
 pub fn names(r: &Reader, base: u64, image: &[u8]) -> Option<Names> {
+    // Seit 1.26.70 liegen Texte und Beschreibungen im Programm: ohne Suche im Arbeitsspeicher.
+    if let Some(n) = objects(&image_texts(base, image), base, image) {
+        return Some(n);
+    }
     let texts = r.scan(&|at, b| {
         let mut out = vec![];
         for o in (0..b.len().saturating_sub(40)).step_by(8) {
@@ -89,13 +93,25 @@ fn names_from(found: Vec<(u64, usize)>) -> Option<Names> {
 /// Mehr Kopien eines Namens wären keine Namensobjekte mehr.
 const MOST_COPIES: usize = 4;
 
+/// Die Texte der Namen im Programm, je Name genau einer.
+fn image_texts(base: u64, image: &[u8]) -> HashMap<u64, usize> {
+    let mut found = HashMap::new();
+    for (i, w) in image.windows(40).enumerate().filter(|(_, w)| w.starts_with(b"minecraft:")) {
+        if let Some(k) = NAMES.iter().position(|n| w.starts_with(n.as_bytes()) && w[n.len()] == 0) {
+            found.insert(base + i as u64, k);
+        }
+    }
+    found
+}
+
 fn objects(texts: &HashMap<u64, usize>, base: u64, image: &[u8]) -> Option<Names> {
     let words = image.as_chunks::<8>().0;
     let mut found: [Vec<u64>; 4] = Default::default();
     for (i, w) in words.iter().enumerate() {
         let Some(k) = texts.get(&u64::from_le_bytes(*w)) else { continue };
-        let len = words.get(i + 2).map_or(0, |w| u64::from_le_bytes(*w));
-        if len == NAMES[*k].len() as u64 {
+        // Bis 1.26.65 stand die Länge zwei Wörter hinter dem Text, seit 1.26.70 direkt dahinter (Text und Länge).
+        let len = |d: usize| words.get(i + d).map_or(0, |w| u64::from_le_bytes(*w));
+        if len(1) == NAMES[*k].len() as u64 || len(2) == NAMES[*k].len() as u64 {
             found[*k].push(base + i as u64 * 8);
         }
     }
@@ -135,7 +151,45 @@ pub fn blocks(r: &Reader, n: &Names) -> Vec<Block> {
 
 /// Der eigene unter den Blöcken; liest nur sie.
 pub fn find(r: &Reader, blocks: &[Block]) -> Option<Own> {
-    own(&|at, out| r.read(at as usize, out).is_ok(), blocks)
+    let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    // Die Liste der eigenen Figur sagt, welcher Block der eigene ist, auch wenn alles auf der Vorgabe steht.
+    let list = LIST.lock().unwrap_or_else(|e| e.into_inner()).filter(|l| l.0 == r.pid()).map(|l| l.1);
+    list.and_then(|l| mine(read, blocks, l)).or_else(|| own(read, blocks))
+}
+
+/// Liste der Werte der eigenen Figur (aus `AttributesComponent`); gilt für den laufenden Prozess.
+static LIST: std::sync::Mutex<Option<(u32, u64)>> = std::sync::Mutex::new(None);
+
+pub fn set_list(pid: u32, at: Option<u64>) {
+    *LIST.lock().unwrap_or_else(|e| e.into_inner()) = at.map(|a| (pid, a));
+}
+
+/// So weit reicht die Liste der eigenen Werte höchstens.
+const LIST_SIZE: u64 = 0x2000;
+
+/// Der Block, der in der Liste der eigenen Figur liegt. Genau einer, sonst nichts.
+fn mine(read: Read, blocks: &[Block], list: u64) -> Option<Own> {
+    let inside: Vec<&Block> =
+        blocks.iter().filter(|b| b.iter().all(|(at, _)| (list..list + LIST_SIZE).contains(at))).collect();
+    let [block] = inside[..] else { return None };
+    let (place, _) = look(read, block)?;
+    Some(Own { blocks: vec![*block], current: place as u64 + 8 })
+}
+
+/// Lage der Zahlen in einem Block und je Wert Vorgabe und Stand.
+fn look(read: Read, block: &Block) -> Option<(usize, Vec<(f32, f32)>)> {
+    let mut data = vec![];
+    for (at, _) in &block[..3] {
+        let mut b = vec![0u8; SPAN];
+        if !read(*at, &mut b) {
+            return None;
+        }
+        data.push(b);
+    }
+    let sets = data.iter().enumerate().map(|(k, b)| pairs(b, (k < 2).then_some(MOST)));
+    let both: Vec<usize> = sets.reduce(|a, b| &a & &b)?.into_iter().collect();
+    let [a] = both[..] else { return None };
+    Some((a + 12, data.iter().map(|d| (float(d, a + 8), float(d, a + 20))).collect()))
 }
 
 /// `spots`: Stelle, dann Name, Abstand und der Verweis, der dort steht.
@@ -162,21 +216,7 @@ fn group(spots: &[(u64, (usize, u64, u64))]) -> Vec<Block> {
 
 fn own(read: Read, blocks: &[Block]) -> Option<Own> {
     // In jedem Wert stehen Vorgabe und Stand mit denselben Grenzen hintereinander.
-    let look = |block: &Block| {
-        let mut data = vec![];
-        for (at, _) in &block[..3] {
-            let mut b = vec![0u8; SPAN];
-            if !read(*at, &mut b) {
-                return None;
-            }
-            data.push(b);
-        }
-        let sets = data.iter().enumerate().map(|(k, b)| pairs(b, (k < 2).then_some(MOST)));
-        let both: Vec<usize> = sets.reduce(|a, b| &a & &b)?.into_iter().collect();
-        let [a] = both[..] else { return None };
-        Some((a + 12, data.iter().map(|d| (float(d, a + 8), float(d, a + 20))).collect::<Vec<_>>()))
-    };
-    let seen: Vec<_> = blocks.iter().filter_map(|b| look(b).map(|l| (b, l))).collect();
+    let seen: Vec<_> = blocks.iter().filter_map(|b| look(read, b).map(|l| (b, l))).collect();
     let places: HashSet<usize> = seen.iter().map(|s| s.1.0).collect();
     let [place] = places.into_iter().collect::<Vec<_>>()[..] else { return None };
     // Nur der eigene weicht von den Vorgaben ab. Im Einzelspieler gibt es ihn zweimal, dann aber gleich.

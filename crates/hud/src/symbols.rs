@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const MAX_SIDE: u32 = 512;
-/// So hoch ist ein Symbol in Java-Pixeln.
+/// So hoch ist eine Zelle der Tafel in Java-Pixeln, bevor Minecraft sie vergrößert.
 pub const HEIGHT: f32 = 8.0;
+/// Minecraft zeichnet die Zellen doppelt so groß, mittig auf der Textzeile (an Screenshots ausgemessen).
+pub const SCALE: f32 = 2.0;
 
 /// Fertig entpackte Tafel, quadratisch, vier Byte je Punkt (Blau, Grün, Rot, Deckkraft; schon verrechnet).
 #[derive(Clone, PartialEq)]
@@ -52,10 +54,10 @@ impl Sheet {
         (width > 0.0).then_some((col * cell, row * cell, width * cell / HEIGHT, cell))
     }
 
-    /// Platz bis zum nächsten Zeichen in Java-Pixeln.
+    /// Platz bis zum nächsten Zeichen in Java-Pixeln, in der gezeichneten Größe.
     pub fn advance(&self, index: u8) -> Option<f32> {
         let w = self.widths[index as usize];
-        (w > 0.0).then_some(w + 1.0)
+        (w > 0.0).then_some(w * SCALE + 1.0)
     }
 }
 
@@ -102,13 +104,13 @@ mod tests {
     fn zellen_und_breiten() {
         let s = sheet();
         assert_eq!(s.cell(0), Some((0.0, 0.0, 2.0, 2.0)));
-        assert_eq!(s.advance(0), Some(9.0));
+        assert_eq!(s.advance(0), Some(17.0));
         // Das Zeichen aus dem Spiel: U+E4DF, Zeile 13, Spalte 15.
         assert_eq!(s.cell(0xDF), Some((30.0, 26.0, 1.0, 2.0)));
-        assert_eq!(s.advance(0xDF), Some(5.0));
+        assert_eq!(s.advance(0xDF), Some(9.0));
         assert_eq!((s.cell(1), s.advance(1)), (None, None));
         let all = Symbols([(0xE4, s)].into());
-        assert_eq!(all.advance('\u{E4DF}'), Some(5.0));
+        assert_eq!(all.advance('\u{E4DF}'), Some(9.0));
         assert_eq!(all.advance('\u{E5DF}'), None);
         assert_eq!(all.advance('a'), None);
         // Andere Seiten genauso: U+2A00 liegt auf Tafel 2A.

@@ -145,6 +145,29 @@ fn elements(r: &Reader, table: u64) -> Elements {
 }
 
 /// Vom Element nach oben.
+/// So viele Eltern werden höchstens nachgelesen.
+const MOST_ANCESTORS: usize = 4000;
+
+/// Alle Elemente samt ihren Eltern, soweit diese sich als Element ausweisen (gleiche Funktionstabelle).
+fn ancestors(read: Read, all: &Elements, parent: u64, table: u64) -> Elements {
+    let mut out = all.clone();
+    let mut todo: Vec<u64> = all.values().map(|b| long(b, parent)).filter(|p| !all.contains_key(p)).collect();
+    let mut added = 0;
+    while let Some(at) = todo.pop() {
+        if added >= MOST_ANCESTORS || out.contains_key(&at) || at <= 0x10000 || !at.is_multiple_of(8) {
+            continue;
+        }
+        let mut b = vec![0u8; SPAN];
+        if !read(at, &mut b) || long(&b, 0) != table {
+            continue;
+        }
+        todo.push(long(&b, parent));
+        out.insert(at, b);
+        added += 1;
+    }
+    out
+}
+
 fn chain(all: &Elements, parent: u64, at: u64) -> Vec<u64> {
     let mut out = vec![];
     let mut at = at;
@@ -236,6 +259,9 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
         // Mehr als die Hälfte: Von Elementen am Rand des Gelesenen fehlen die Eltern; eindeutig macht es die Namenskette.
         fits * 2 > all.len() && panels.iter().any(|p| up(*p, PARENT).and_then(|s| up(s, ROOT)).is_some())
     }))?;
+    // Fehlende Eltern direkt über ihren Verweis nachlesen: Beim Lesen ab den Wurzeln fehlen sie im Gelesenen oft.
+    let completed = ancestors(read, all, parent, table);
+    let all = &completed;
     stage(format!("{} Elemente, Eltern +{parent:x}, Kinder?", all.len()));
     let mut kids: HashMap<u64, HashSet<u64>> = HashMap::new();
     for (a, b) in all {
@@ -255,11 +281,17 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
                 owners += (mine > 0) as usize;
             }
             if owners >= ENOUGH && good > bad * 10 {
-                lists.push((o, half));
+                lists.push((o, half, good));
             }
         }
     }
-    let (children, half) = only(lists.into_iter())?;
+    // Ohne die Widersprüche ungelesener Kinder passen mitunter zwei Stellen; die mit klar mehr Treffern gilt.
+    lists.sort_by_key(|l| std::cmp::Reverse(l.2));
+    let (children, half, best) = *lists.first()?;
+    if lists.get(1).is_some_and(|l| l.2 * 2 > best) {
+        stage(format!("{} Elemente, Kinder nicht eindeutig: {lists:x?}", all.len()));
+        return None;
+    }
     stage(format!("{} Elemente, Kinder +{children:x}, Lage?", all.len()));
     // Nur der Baum mit dem Chat: dort ist die Oberfläche gerade in Benutzung.
     // Freigegebene Elemente liegen noch eine Weile im Speicher, aber niemand führt sie mehr als Kind.
@@ -325,11 +357,18 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
     let (flags, bit) = only(bits.into_iter())?;
     stage("Merker gefunden, Größe?".into());
     // Größe: die Hülle und das Element darum sind gleich groß und füllen den Bildschirm.
-    let hulls: Vec<(&Vec<u8>, &Vec<u8>)> = panels
+    // Die Eltern direkt über ihren Verweis lesen: Beim Lesen ab den Wurzeln fehlen sie im Gelesenen mitunter.
+    let up = |at: u64| {
+        let mut b = vec![0u8; SPAN];
+        (at > 0x10000 && read(at, &mut b) && long(&b, 0) == table).then_some(b)
+    };
+    let hulls: Vec<(Vec<u8>, Vec<u8>)> = panels
         .iter()
         .filter_map(|p| {
-            let c = chain(all, parent, *p);
-            Some((&all[c.get(2)?], &all[c.get(3)?]))
+            let first = up(long(all.get(p)?, parent))?;
+            let hull = up(long(&first, parent))?;
+            let around = up(long(&hull, parent))?;
+            Some((hull, around))
         })
         .collect();
     let size = only(floats.iter().copied().filter(|o| {
@@ -364,7 +403,7 @@ pub fn layout(r: &Reader, image: &Range<u64>) -> Option<Layout> {
 }
 
 /// So lange nach einem Fehlversuch kein neuer.
-const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+const RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Wie [`layout`], aber über drei andere Namen, die gerade gezeigt werden, etwa im Hauptmenü.
 pub fn layout_from(r: &Reader, image: &Range<u64>, names: [&str; 3]) -> Option<Layout> {
@@ -387,7 +426,10 @@ pub fn layout_from(r: &Reader, image: &Range<u64>, names: [&str; 3]) -> Option<L
     let learned =
         class(read, &found, image).and_then(|(table, name)| learn(read, &elements(r, table), image, table, name));
     let Some(l) = learned else {
-        *FAILED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        // Ohne einen der Namen war noch nichts zu lesen (Wurzeln fehlen, keine Welt): gleich wieder versuchen dürfen.
+        if found.iter().all(|v| !v.is_empty()) {
+            *FAILED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        }
         return None;
     };
     *LEARNED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, l));
@@ -603,6 +645,83 @@ pub fn panel(r: &Reader, l: &Layout) -> Option<Panel> {
         o.filter(|o| b[*o..*o + 32] == key).map(|o| (at + o) as u64).collect()
     });
     only(spots.into_iter().filter_map(|s| check(read, l, s.checked_sub(l.name)?)))
+}
+
+/// Ein Element unter einem anderen: Tiefe, Lage, kurzer Name (leer bei langen Namen) und seine Bausteine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub depth: u32,
+    pub at: u64,
+    pub name: String,
+    pub parts: Vec<u64>,
+}
+
+/// Alle Elemente unter `at`, die ihre Eltern auch als Kind führen; höchstens `most`.
+pub fn subtree(r: &Reader, l: &Layout, at: u64, most: usize) -> Vec<Node> {
+    let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    let mut out = vec![];
+    let mut todo = vec![(0u32, at)];
+    while let Some((depth, here)) = todo.pop() {
+        let mut b = vec![0u8; SPAN];
+        if out.len() >= most || here <= 0x10000 || !read(here, &mut b) || long(&b, 0) != l.table {
+            continue;
+        }
+        let n = l.name as usize;
+        let short_name = long(&b, l.name + 24) == 15 && long(&b, l.name + 16) <= 15;
+        let name = if short_name {
+            String::from_utf8_lossy(&b[n..n + long(&b, l.name + 16) as usize]).into_owned()
+        } else {
+            String::new()
+        };
+        let parts = l.parts.map_or(vec![], |p| {
+            let (begin, end) = (long(&b, p.list), long(&b, p.list + 8));
+            let size = end.saturating_sub(begin).min(64 * 8) as usize;
+            let mut d = vec![0u8; size];
+            if read(begin, &mut d) {
+                d.as_chunks::<8>().0.iter().map(|w| u64::from_le_bytes(*w)).collect()
+            } else {
+                vec![]
+            }
+        });
+        if let Some(kids) = children(read, &b, l.children, l.half) {
+            todo.extend(kids.into_iter().rev().map(|k| (depth + 1, k)));
+        }
+        out.push(Node { depth, at: here, name, parts });
+    }
+    out
+}
+
+/// Zeile der Chat-Anzeige: Element mit dem Text und, im Baustein mit dem Text, der Text selbst (C++-Text).
+/// Gemessen mit 1.26.70; geprüft wird die Form des Texts.
+const LINE: &str = "chat_text";
+const LINE_TEXT: u64 = 0x1a0;
+const LONGEST_LINE: u64 = 4096;
+
+/// Die Zeilen, die Minecrafts Chat-Anzeige gerade zeigt, von oben nach unten: Element und Text mit Farbzeichen.
+/// Ältere Zeilen nimmt Minecraft nach dem Ausblenden heraus. `None`: Die Anzeige gibt es so nicht mehr.
+pub fn chat_lines(r: &Reader, l: &Layout, p: &Panel) -> Option<Vec<(u64, String)>> {
+    p.now(r, l)?;
+    let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    let lines = subtree(r, l, p.at, 400).into_iter().filter(|n| n.name == LINE);
+    Some(lines.filter_map(|n| Some((n.at, n.parts.iter().find_map(|q| line_text(read, *q))?))).collect())
+}
+
+fn line_text(read: Read, part: u64) -> Option<String> {
+    let mut b = [0u8; 32];
+    if !read(part + LINE_TEXT, &mut b) {
+        return None;
+    }
+    let (len, cap) = (long(&b, 16), long(&b, 24));
+    if len == 0 || len > LONGEST_LINE || cap < len || (cap == 15) != (len <= 15) {
+        return None;
+    }
+    let mut t = vec![0u8; len as usize];
+    if cap == 15 {
+        t.copy_from_slice(&b[..len as usize]);
+    } else if !read(long(&b, 0), &mut t) {
+        return None;
+    }
+    String::from_utf8(t).ok()
 }
 
 #[cfg(test)]

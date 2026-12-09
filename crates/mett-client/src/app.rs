@@ -907,6 +907,8 @@ impl App {
         if let Event::Open { command } = e {
             self.chat_input.open(if command { "/" } else { "" });
             self.chat_open = Some(Instant::now());
+            // Symboltafeln und Befehlsliste auffrischen: Gebraucht werden sie erst jetzt.
+            self.hub.chat_opened();
             self.scroll = (0, 0, 0);
             self.keys = Keys::default();
             self.hints.clear();
@@ -1032,7 +1034,8 @@ impl App {
             music: on(Kind::Music),
             ping: on(Kind::Ping).then(|| server.map_or(String::new(), |ip| ip.to_string())),
             // Sonst zeigt Minecraft die Nachrichten selbst.
-            chat_pid: self.watcher.pid().filter(|_| self.history_wanted()),
+            // Mitgeschrieben wird auch bei geschlossenem Chat: Minecraft zeigt jede Zeile nur kurz.
+            chat_pid: self.watcher.pid().filter(|_| self.config.chat_history && self.chat_module()),
             fps_pid: None,
             commands_pid: self.watcher.pid().filter(|_| self.config.chat_input && self.chat_module()),
         });
@@ -1499,6 +1502,7 @@ impl App {
         lines.push(format!("Anker: {}", crate::chat_link::anchor_report()));
         lines.push(format!("Einstellungen: {}", crate::named::report()));
         lines.push(format!("Oberfläche: {}", gamemem::uitree::report()));
+        lines.push(format!("Symboltafeln: {}", sources::symbols::report()));
         lines.join(
             "
 ",

@@ -18,6 +18,8 @@ pub const PATHS: &[Path] = &[
     Path { name: "Befehle", steps: &[0x1e0, 0xd8] },
     // Verbindung zum Server: zwei Schritte davor.
     Path { name: "Server", steps: &[0x1c8, 0x88, 0x1e0] },
+    // Verzeichnis der geladenen Bilder: darin die Symboltafeln der Server (`font/glyph_XX`).
+    Path { name: "Schrifttafeln", steps: &[0x1b0, 0x1e8] },
 ];
 
 /// Wege vom HUD-Controller aus: Die Oberfläche wird umgebaut, Wege von der Spielinstanz dorthin wechseln; vom

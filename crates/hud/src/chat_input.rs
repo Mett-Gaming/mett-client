@@ -221,10 +221,10 @@ impl ChatInput {
             let color = color_of(i).unwrap_or(color);
             match shown.last_mut() {
                 Some(s) if s.color == color => s.text.push(*c),
-                _ => shown.push(Segment { color, text: (*c).into() }),
+                _ => shown.push(Segment { color, text: (*c).into(), bold: false }),
             }
         }
-        let line = |t: String| [Segment { color, text: t }];
+        let line = |t: String| [Segment { color, text: t, bold: false }];
         java_chat::text(x * unit, y * unit, unit, &shown, 1.0, advance, out);
         if blink {
             let at = x + width(first, self.cursor);

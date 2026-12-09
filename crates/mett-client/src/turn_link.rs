@@ -20,6 +20,12 @@ const DEAD: &str = "IsDeadFlagComponent";
 const ACTOR: &str = "ActorOwnerComponent";
 /// Liste der eigenen Effekte.
 const EFFECTS: &str = "MobEffectsComponent";
+/// Eigene Werte (Hunger, Sättigung, Leben): je Figur 0x50 Bytes, darin ab +0x18 eine Liste mit Einträgen zu 0x88 Bytes.
+/// Gemessen mit 1.26.70; passt die Form nicht, gibt es diese Wurzel nicht.
+const ATTRIBUTES: &str = "AttributesComponent";
+const ATTRIBUTES_SIZE: usize = 0x50;
+const ATTRIBUTE_LIST: usize = 0x18;
+const ATTRIBUTE_ENTRY: u64 = 0x88;
 
 /// Prozess und ob gerade gespielt wird.
 type Want = Option<(u32, bool)>;
@@ -110,6 +116,7 @@ struct Stores {
     dead: Option<Store>,
     actor: Option<Store>,
     effects: Option<Store>,
+    attributes: Option<Store>,
     local: Option<bool>,
 }
 
@@ -120,7 +127,7 @@ struct Worker {
     types: Option<Types>,
     own: Option<Own>,
     /// Beschreibungen der weiteren Bausteine; je Spielstart.
-    infos: Option<[Option<u64>; 5]>,
+    infos: Option<[Option<u64>; 6]>,
     stores: Option<Stores>,
     next: Instant,
     wait: Duration,
@@ -199,8 +206,9 @@ impl Worker {
                 && let Ok((base, image)) = gamemem::image(pid)
             {
                 self.types = rotation::types(base, &image);
-                self.infos =
-                    Some([POSITION, DIMENSION, DEAD, ACTOR, EFFECTS].map(|n| rotation::info_of(base, &image, n)));
+                self.infos = Some(
+                    [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS, ATTRIBUTES].map(|n| rotation::info_of(base, &image, n)),
+                );
                 if self.types.is_none() {
                     // Die Namen ändern sich im laufenden Spiel nicht mehr.
                     (self.next, self.wait) = (Instant::now() + SLOWEST, SLOWEST);
@@ -242,19 +250,27 @@ impl Worker {
             .map(|v| i32::from_le_bytes([v[0], v[1], v[2], v[3]]))
             .filter(|d| (0..=2).contains(d));
         let dead = s.dead.and_then(|d| o.has(r, &d));
-        // Objekt der Figur und Liste der Effekte als Wurzeln: Inventar, Werte und Effekte liegen dort ganz nah.
+        // Objekt der Figur, Liste der Effekte und der Werte als Wurzeln: Inventar, Werte und Effekte liegen dort.
+        // Beide Bausteine beginnen mit einem Verweis; gelesen wird je Figur ein Wort.
         let pointer = |st: Option<Store>| {
             let v = o.value(r, &st?, 8)?;
             Some(u64::from_le_bytes(v[..8].try_into().ok()?)).filter(|p| *p > 0x10000 && p.is_multiple_of(8))
         };
-        let roots: Vec<u64> = [pointer(s.actor), pointer(s.effects)].into_iter().flatten().collect();
+        let list = s.attributes.and_then(|st| o.value(r, &st, ATTRIBUTES_SIZE)).and_then(|v| {
+            let w = |i: usize| Some(u64::from_le_bytes(v.get(ATTRIBUTE_LIST + i * 8..)?.get(..8)?.try_into().ok()?));
+            let (from, to, room): (u64, u64, u64) = (w(0)?, w(1)?, w(2)?);
+            let fits = from > 0x10000 && from <= to && to <= room && (to - from).is_multiple_of(ATTRIBUTE_ENTRY);
+            fits.then_some(from)
+        });
+        gamemem::attributes::set_list(r.pid(), list);
+        let roots: Vec<u64> = [pointer(s.actor), pointer(s.effects), list].into_iter().flatten().collect();
         gamemem::roots::set_group(r.pid(), "figur", roots);
         Body { yaw, pitch, eye, speed, dimension, dead, local: s.local }
     }
 }
 
-fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 5]) -> Stores {
-    let names = [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS];
+fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 6]) -> Stores {
+    let names = [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS, ATTRIBUTES];
     let wanted: Vec<(&str, u64)> = names.iter().zip(infos).filter_map(|(n, i)| Some((*n, i?))).collect();
     let (found, local) = o.stores(r, &wanted);
     let get = |name: &str| wanted.iter().position(|w| w.0 == name).and_then(|k| found[k]);
@@ -266,6 +282,7 @@ fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 5]) -> Stores {
         dead: get(DEAD),
         actor: get(ACTOR),
         effects: get(EFFECTS),
+        attributes: get(ATTRIBUTES),
         local,
     }
 }

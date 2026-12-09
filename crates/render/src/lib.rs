@@ -1,7 +1,7 @@
 //! Zeichnet die HUD-Befehle mit Direct2D.
 pub mod native;
 
-use hud::symbols::{HEIGHT, Symbols, private};
+use hud::symbols::{HEIGHT, SCALE, Symbols, private};
 use hud::{Align, Color, Draw, Rect};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -171,6 +171,19 @@ fn joiner(c: char) -> bool {
 }
 
 /// Platz für Zeichen, die die Schrift nicht hat: Symbole als Lücke, andere aus der Ersatzschrift.
+/// Breiten der Pixelschrift, mit der Minecraft den Chat zeichnet (Zeichen plus ein Pixel Abstand). `Mojangles.ttf` ist
+/// bei einigen Zeichen einen Pixel breiter; damit Mett genauso setzt wie das Spiel, gelten für sie diese Breiten.
+fn pixel_advance(c: char) -> Option<f32> {
+    Some(match c {
+        ' ' | 't' | 'I' | '[' | ']' | '(' | ')' | '{' | '}' | '*' | '"' => 4.0,
+        '!' | '\'' | ',' | '.' | ':' | ';' | 'i' | '|' => 2.0,
+        'l' | '`' => 3.0,
+        'f' | 'k' | '<' | '>' => 5.0,
+        '@' | '~' => 7.0,
+        _ => return None,
+    })
+}
+
 fn missing_advance(c: char) -> f32 {
     if joiner(c) {
         0.0
@@ -231,6 +244,9 @@ impl GameFont {
     }
 
     fn advance(&self, c: char) -> f32 {
+        if let Some(a) = pixel_advance(c) {
+            return a;
+        }
         self.design_advance(c).map_or_else(|| missing_advance(c), |a| a * self.per_design)
     }
 }
@@ -382,8 +398,11 @@ impl Painter {
                 e.insert(b);
             }
             let Some(bitmap) = sheets.get(&sheet.id) else { return };
-            let scale = HEIGHT * unit / h;
-            let to = D2D_RECT_F { left: at.0, top: at.1, right: at.0 + w * scale, bottom: at.1 + HEIGHT * unit };
+            // Vergrößert und mittig auf der Zeile: Die Schrift ist 8 Pixel hoch, die Zelle doppelt so hoch.
+            let tall = HEIGHT * SCALE * unit;
+            let scale = tall / h;
+            let top = at.1 + (HEIGHT * unit - tall) / 2.0;
+            let to = D2D_RECT_F { left: at.0, top, right: at.0 + w * scale, bottom: top + tall };
             let from = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
             let nearest = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
             self.ctx.DrawBitmap(bitmap, Some(&to), ink.a, nearest, Some(&from), None);
@@ -554,15 +573,17 @@ mod tests {
         let text = |x: f32, c: f32| Draw::Game {
             x,
             y: 8.0,
-            unit: 2.0,
+            unit: 1.0,
             color: [c, c, c, 1.0],
             text: "\u{E4DF}\u{E4DF}".into(),
         };
         let black = [0, 0, 0, 255];
         let green = [0, 255, 0, 255];
-        // Symbol 16 Punkte breit, dann 2 Punkte Abstand, dann das zweite.
-        let at = [(2, 10), (17, 22), (18, 10), (20, 23), (2, 6), (2, 25)];
-        assert_eq!(paint(all.clone(), &[text(0.0, 1.0)], &at), [green, black, green, green, black, black]);
+        // Doppelt groß und mittig auf der Zeile (Zeile 8 bis 16, Symbol 4 bis 20), 16 Punkte breit, dann 1 Punkt
+        // Abstand, dann das zweite.
+        let at = [(2, 5), (15, 19), (16, 12), (18, 12), (32, 12), (34, 12), (2, 3), (2, 21)];
+        let want = [green, green, black, green, green, black, black, black];
+        assert_eq!(paint(all.clone(), &[text(0.0, 1.0)], &at), want);
         // Ein dunkler Schatten zeichnet kein Symbol, ohne Tafel bleibt die Lücke.
         assert_eq!(paint(all, &[text(0.0, 0.25)], &[(2, 10)]), [black]);
         assert_eq!(paint(Symbols::default(), &[text(0.0, 1.0)], &[(2, 10)]), [black]);

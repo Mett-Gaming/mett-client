@@ -24,7 +24,12 @@ const INDENT: f32 = 4.0;
 pub struct Segment {
     pub color: u32,
     pub text: String,
+    /// Fett (`§l`): ein zweites Mal einen Pixel weiter rechts, jedes Zeichen einen Pixel breiter.
+    pub bold: bool,
 }
+
+/// So viel breiter ist ein fettes Zeichen.
+pub const BOLD: f32 = 1.0;
 
 pub type Row = Vec<Segment>;
 
@@ -62,20 +67,24 @@ fn code_color(c: char, normal: u32) -> Option<u32> {
     })
 }
 
-/// Farbzeichen auswerten. Formatzeichen ohne Farbe werden entfernt.
+/// Farbzeichen auswerten. Fett (`§l`) bleibt bis zur nächsten Farbe oder `§r`, wie bei Minecraft; übrige Formatzeichen
+/// werden entfernt.
 pub fn parse(text: &str, normal: u32) -> Row {
     let mut row: Row = vec![];
-    let mut color = normal;
+    let (mut color, mut bold) = (normal, false);
     let mut it = text.chars();
     while let Some(c) = it.next() {
         if c == '§' {
-            if let Some(n) = it.next().and_then(|k| code_color(k, normal)) {
-                color = n;
+            let Some(k) = it.next() else { break };
+            if let Some(n) = code_color(k, normal) {
+                (color, bold) = (n, false);
+            } else if k.eq_ignore_ascii_case(&'l') {
+                bold = true;
             }
         } else if !c.is_control() {
             match row.last_mut() {
-                Some(s) if s.color == color => s.text.push(c),
-                _ => row.push(Segment { color, text: c.into() }),
+                Some(s) if s.color == color && s.bold == bold => s.text.push(c),
+                _ => row.push(Segment { color, text: c.into(), bold }),
             }
         }
     }
@@ -84,7 +93,8 @@ pub fn parse(text: &str, normal: u32) -> Row {
 
 /// Bricht an Wortgrenzen um; überlange Wörter werden geteilt. `advance` ist die Breite eines Zeichens.
 pub fn wrap(row: &[Segment], width: f32, advance: &dyn Fn(char) -> f32) -> Vec<Row> {
-    let chars: Vec<(char, u32)> = row.iter().flat_map(|s| s.text.chars().map(move |c| (c, s.color))).collect();
+    let chars: Vec<(char, u32, bool)> =
+        row.iter().flat_map(|s| s.text.chars().map(move |c| (c, s.color, s.bold))).collect();
     let mut rows = vec![];
     let mut start = 0;
     while start < chars.len() {
@@ -95,7 +105,7 @@ pub fn wrap(row: &[Segment], width: f32, advance: &dyn Fn(char) -> f32) -> Vec<R
             if chars[end].0 == ' ' {
                 space = Some(end);
             }
-            used += advance(chars[end].0);
+            used += advance(chars[end].0) + if chars[end].2 { BOLD } else { 0.0 };
             if used > room {
                 break;
             }
@@ -111,10 +121,10 @@ pub fn wrap(row: &[Segment], width: f32, advance: &dyn Fn(char) -> f32) -> Vec<R
             next = s + 1;
         }
         let mut out: Row = vec![];
-        for (c, color) in &chars[start..stop] {
+        for (c, color, bold) in &chars[start..stop] {
             match out.last_mut() {
-                Some(s) if s.color == *color => s.text.push(*c),
-                _ => out.push(Segment { color: *color, text: (*c).into() }),
+                Some(s) if s.color == *color && s.bold == *bold => s.text.push(*c),
+                _ => out.push(Segment { color: *color, text: (*c).into(), bold: *bold }),
             }
         }
         if !rows.is_empty()
@@ -146,9 +156,32 @@ pub fn text(
         let color = rgb(s.color, alpha);
         let shadow: Color = [color[0] / 4.0, color[1] / 4.0, color[2] / 4.0, alpha];
         let t = s.text.clone();
+        let extra = if s.bold { BOLD } else { 0.0 };
+        if s.bold {
+            // Fett: Text und Schatten je ein zweites Mal einen Pixel weiter rechts, Zeichen für Zeichen versetzt.
+            let mut x = at;
+            for c in s.text.chars() {
+                let one = c.to_string();
+                for dx in [0.0, BOLD] {
+                    out.push(Draw::Game {
+                        x: x + (dx + 1.0) * unit,
+                        y: y + unit,
+                        unit,
+                        color: shadow,
+                        text: one.clone(),
+                    });
+                }
+                for dx in [0.0, BOLD] {
+                    out.push(Draw::Game { x: x + dx * unit, y, unit, color, text: one.clone() });
+                }
+                x += (advance(c) + extra) * unit;
+            }
+            at = x;
+            continue;
+        }
         out.push(Draw::Game { x: at + unit, y: y + unit, unit, color: shadow, text: t.clone() });
         out.push(Draw::Game { x: at, y, unit, color, text: t });
-        at += s.text.chars().map(advance).sum::<f32>() * unit;
+        at += s.text.chars().map(|c| advance(c) + extra).sum::<f32>() * unit;
     }
 }
 
@@ -308,12 +341,15 @@ mod tests {
 
     #[test]
     fn farben_werden_getrennt() {
-        let r = parse("a§cb§lc§rd§", 0xFFFFFF);
-        let want = [(0xFFFFFF, "a"), (0xFF5555, "bc"), (0xFFFFFF, "d")];
-        assert_eq!(r.len(), 3);
-        for (s, (c, t)) in r.iter().zip(want) {
-            assert_eq!((s.color, s.text.as_str()), (c, t));
-        }
+        let r = parse("a§cb§lc§rd§le§af§", 0xFFFFFF);
+        // Fett bis zur nächsten Farbe oder `§r`, wie bei Minecraft.
+        let want = [(0xFFFFFF, "a", false), (0xFF5555, "b", false), (0xFF5555, "c", true), (0xFFFFFF, "d", false)];
+        let want = want.into_iter().chain([(0xFFFFFF, "e", true), (0x55FF55, "f", false)]);
+        let got: Vec<_> = r.iter().map(|s| (s.color, s.text.as_str(), s.bold)).collect();
+        assert_eq!(got, want.collect::<Vec<_>>());
+        // Fette Zeichen sind beim Umbrechen einen Pixel breiter.
+        assert_eq!(wrap(&parse("§lab", 0), 13.0, &six).len(), 2);
+        assert_eq!(wrap(&parse("ab", 0), 13.0, &six).len(), 1);
     }
 
     #[test]

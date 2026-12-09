@@ -1,5 +1,6 @@
-//! Chat mitlesen: nur lesend, nichts wird gespeichert.
-use gamemem::{Reader, chat};
+//! Chat mitlesen: nur lesend, nichts wird gespeichert. Bis 1.26.65 aus Minecrafts Nachrichtenliste; seit 1.26.70 gibt es
+//! sie so nicht mehr, dann aus der Chat-Anzeige: Was sie zeigt, wird mitgeschrieben, solange Mett läuft.
+use gamemem::{Reader, chat, uitree};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,20 @@ pub struct Chat {
     pace: Pace,
     /// Eine frühere Suche fand nichts: Was jetzt da steht, ist neu.
     was_empty: bool,
+    /// Chat-Anzeige und die Zeilen, die sie zuletzt zeigte.
+    shown: Option<Shown>,
+}
+
+struct Shown {
+    layout: uitree::Layout,
+    panel: uitree::Panel,
+    last: Vec<(u64, String)>,
+}
+
+/// Zeilen, die jetzt zu sehen sind und vorher nicht. Ein Element kann nach dem Ausblenden für eine neue Zeile wieder
+/// benutzt werden; gleich ist eine Zeile nur mit gleichem Element und gleichem Text.
+fn fresh<'a>(last: &[(u64, String)], now: &'a [(u64, String)]) -> Vec<&'a str> {
+    now.iter().filter(|l| !last.contains(l)).map(|l| l.1.as_str()).collect()
 }
 
 /// Wann gesucht wird: anfangs oft, dann seltener, nach dem Senden sofort.
@@ -76,6 +91,7 @@ impl Chat {
             errors: 0,
             pace: Pace::new(Instant::now()),
             was_empty: false,
+            shown: None,
         })
     }
 
@@ -92,6 +108,20 @@ impl Chat {
 
     /// `Ok(None)`: Liste noch nicht gefunden (z. B. keine Welt offen oder noch keine Nachricht).
     pub fn poll(&mut self) -> Result<Option<Lines>, &'static str> {
+        if let Some(s) = &mut self.shown {
+            match uitree::chat_lines(&self.reader, &s.layout, &s.panel) {
+                Some(now) => {
+                    let new: Vec<Line> = fresh(&s.last, &now)
+                        .into_iter()
+                        .map(|t| Line { text: t.into(), at: Some(Instant::now()) })
+                        .collect();
+                    s.last = now;
+                    self.push(new);
+                }
+                None => self.shown = None,
+            }
+            return Ok(Some(self.lines.clone()));
+        }
         let Some(list) = self.list else { return self.find() };
         let read = |at: usize, out: &mut [u8]| self.reader.read(at, out).is_ok();
         let Some(new) = chat::messages(list, &read) else {
@@ -124,7 +154,8 @@ impl Chat {
         match found[..] {
             [] => {
                 self.was_empty = true;
-                Ok(None)
+                self.find_shown();
+                Ok(self.shown.as_ref().map(|_| self.lines.clone()))
             }
             [list] => {
                 self.old = chat::messages(list, &read).unwrap_or_default();
@@ -142,10 +173,34 @@ impl Chat {
     }
 
     fn add(&mut self, new: &[chat::Message], at: Option<Instant>) {
+        self.push(new.iter().map(|m| Line { text: m.shown().into(), at }).collect());
+    }
+
+    fn push(&mut self, new: Vec<Line>) {
+        if new.is_empty() {
+            return;
+        }
         let lines = Arc::make_mut(&mut self.lines);
-        lines.extend(new.iter().map(|m| Line { text: m.shown().into(), at }));
+        lines.extend(new);
         let extra = lines.len().saturating_sub(KEEP);
         lines.drain(..extra);
+    }
+
+    /// Chat-Anzeige suchen. Was sie gerade zeigt, stand schon da.
+    fn find_shown(&mut self) {
+        let Ok(range) = gamemem::image_range(self.pid) else { return };
+        let Some(layout) = uitree::layout(&self.reader, &range) else { return };
+        let Some(panel) = uitree::panel(&self.reader, &layout) else { return };
+        let Some(now) = uitree::chat_lines(&self.reader, &layout, &panel) else { return };
+        // Der bisherige Verlauf bleibt; nur Zeilen, die er noch nicht hat, kommen dazu.
+        let known: Vec<&str> = self.lines.iter().map(|l| l.text.as_str()).collect();
+        let new: Vec<Line> = now
+            .iter()
+            .filter(|l| !known.contains(&l.1.as_str()))
+            .map(|l| Line { text: l.1.clone(), at: None })
+            .collect();
+        self.push(new);
+        self.shown = Some(Shown { layout, panel, last: now });
     }
 }
 
@@ -179,6 +234,17 @@ mod tests {
         let mut p = Pace::new(t);
         p.hurry(t);
         assert!(p.due(t));
+    }
+
+    #[test]
+    fn neue_zeilen_der_anzeige_werden_erkannt() {
+        let l = |a: u64, t: &str| (a, t.to_string());
+        assert_eq!(fresh(&[l(1, "a")], &[l(1, "a"), l(2, "b")]), ["b"]);
+        // Ausgeblendet und das Element für eine neue Zeile wieder benutzt.
+        assert_eq!(fresh(&[l(1, "a"), l(2, "b")], &[l(2, "b"), l(1, "c")]), ["c"]);
+        // Dieselbe Nachricht noch einmal, in einem anderen Element.
+        assert_eq!(fresh(&[l(1, "a")], &[l(1, "a"), l(3, "a")]), ["a"]);
+        assert!(fresh(&[l(1, "a")], &[]).is_empty());
     }
 
     #[test]

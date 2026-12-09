@@ -18,7 +18,8 @@ fn main() {
     let v = own.value(&r, stores[0].as_ref().expect("Speicher"), 16).expect("Wert");
     let actor = u64::from_le_bytes(v[..8].try_into().unwrap());
     println!("Figur-Objekt {actor:x} (Wert {:x?})", v);
-    let mut targets: Vec<(String, u64)> = vec![];
+    let mut targets: Vec<(String, u64)> =
+        std::env::args().skip(1).map(|t| ("Ziel".to_string(), u64::from_str_radix(&t, 16).expect("hex"))).collect();
     let mut trace = String::new();
     let kinds = inventory::kinds_traced(&r, &image, &mut trace);
     println!("Arten: {trace}");

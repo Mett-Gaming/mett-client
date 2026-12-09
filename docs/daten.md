@@ -41,9 +41,9 @@ Spiel einfängt.
 | Server-Adresse | Spielinstanz 0x1c8 → 0x88 → 0x1e0 | läuft |
 | Befehlsliste | Spielinstanz 0x1e0 → 0xd8 | eingetragen, ungeprüft |
 | Effekte | Effektliste der Figur als Wurzel | ungeprüft (kein Effekt aktiv) |
-| Chat-Verlauf | – | mit 1.26.70 schon vorher ausgefallen |
-| Werte (AppleSkin) | – | mit 1.26.70 schon vorher ausgefallen |
-| Symboltafeln | – | nicht über Verweise erreichbar, offen |
+| Chat-Verlauf | Chat-Anzeige (`chat_panel` → `chat_text`, Text im Baustein bei +0x1a0); jede sichtbare Zeile wird mitgeschrieben, nur im Arbeitsspeicher | läuft (seit 1.26.70 keine Nachrichtenliste mehr) |
+| Werte (AppleSkin) | Namen im Programm (Text, dann Länge); Liste der Figur aus `AttributesComponent` (0x50 Bytes, Liste ab +0x18) als Wurzel | läuft |
+| Symboltafeln | Spielinstanz 0x1b0 → 0x1e8 (Verzeichnis der Bilder) | läuft |
 
 Werkzeuge zum Bestimmen der Wege: `wege`, `figurwege`, `pfad`, `zeiger`, `worte`, `lauf` (Beispiele in `crates/mett-client/examples`).
 Nur sie dürfen mit `gamemem::roots::for_tools()` noch den ganzen Speicher durchsuchen.

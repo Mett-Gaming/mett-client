@@ -22,6 +22,13 @@ fn translate(raw: &[sheets::Sheet]) -> Symbols {
     Symbols(raw.iter().filter_map(sheet).collect())
 }
 
+static REPORT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Was die letzte Suche fand, für die Diagnose.
+pub fn report() -> String {
+    REPORT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub struct Source {
     reader: Reader,
     pid: u32,
@@ -71,6 +78,8 @@ impl Source {
         let settling = self.wait < LAST && !self.raw.is_empty();
         if inside && ((opened && (stale || self.raw.is_empty())) || (settling && Instant::now() >= self.next)) {
             let raw = sheets::find(&self.reader);
+            let ids: Vec<String> = raw.iter().map(|s| format!("{:02X}", s.id)).collect();
+            *REPORT.lock().unwrap_or_else(|e| e.into_inner()) = format!("{} Tafeln ({})", raw.len(), ids.join(" "));
             if raw != self.raw {
                 self.found = Arc::new(translate(&raw));
                 self.raw = raw;
@@ -100,6 +109,6 @@ mod tests {
         let bad = sheets::Sheet { id: 0xE5, side: 17, pixels: vec![255; 17 * 17 * 4] };
         let s = translate(&[good, bad]);
         assert_eq!(s.0.keys().collect::<Vec<_>>(), [&0xE4]);
-        assert_eq!(s.advance('\u{E4DF}'), Some(9.0));
+        assert_eq!(s.advance('\u{E4DF}'), Some(17.0));
     }
 }

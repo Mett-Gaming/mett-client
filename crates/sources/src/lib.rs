@@ -10,7 +10,7 @@ mod hub;
 mod media;
 mod ping;
 pub mod presence;
-mod symbols;
+pub mod symbols;
 mod system;
 
 pub use chat::{Line, Lines};
