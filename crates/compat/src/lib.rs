@@ -7,6 +7,7 @@ pub mod hud_model;
 pub mod image;
 pub mod join;
 pub mod paths;
+pub mod world3d;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

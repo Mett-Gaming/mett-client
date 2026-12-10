@@ -127,6 +127,7 @@ dependencies = [
  "gamemem",
  "hud",
  "hudlink",
+ "iced-x86",
  "mett-inject",
  "mett-plugin",
  "render",

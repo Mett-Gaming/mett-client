@@ -76,8 +76,8 @@ impl Camera {
     }
 
     /// Strecke in der Welt; umgerechnet wird erst beim Zeichnen (`resolve`).
-    fn line(&self, a: Vec3, b: Vec3, width: f32, color: [f32; 4], out: &mut Vec<Draw>) {
-        out.push(Draw::World { from: a, to: b, width, color });
+    fn line(&self, a: Vec3, b: Vec3, width: f32, color: [f32; 4], depth: bool, out: &mut Vec<Draw>) {
+        out.push(Draw::World { from: a, to: b, width, color, depth });
     }
 
     fn screen_line(&self, a: Vec3, b: Vec3, width: f32, color: [f32; 4], out: &mut Vec<Draw>) {
@@ -123,7 +123,8 @@ const LIVE_DRIFT: f32 = 4.0;
 
 /// Weltstrecken in Bildschirmlinien umrechnen. Die Kamera kommt aus `Draw::Camera`; `live` (Auge, Richtung, Neigung),
 /// wie das Plugin sie gerade gelesen hat, ersetzt sie, wenn das Auge nah genug an dem des Clients liegt.
-pub fn resolve(items: &[Draw], screen: (f32, f32), live: Option<(Vec3, f32, f32)>) -> Vec<Draw> {
+/// `in_world`: Alle Weltlinien zeichnet das Plugin schon mit Minecrafts Renderer; sie fallen hier weg.
+pub fn resolve(items: &[Draw], screen: (f32, f32), live: Option<(Vec3, f32, f32)>, in_world: bool) -> Vec<Draw> {
     let mut cam: Option<Camera> = None;
     let mut out = Vec::with_capacity(items.len());
     for d in items {
@@ -139,7 +140,8 @@ pub fn resolve(items: &[Draw], screen: (f32, f32), live: Option<(Vec3, f32, f32)
                 }
                 cam = Some(c);
             }
-            Draw::World { from, to, width, color } => {
+            Draw::World { .. } if in_world => {}
+            Draw::World { from, to, width, color, .. } => {
                 if let Some(c) = &cam {
                     c.screen_line(*from, *to, *width, *color, &mut out);
                 }
@@ -148,6 +150,17 @@ pub fn resolve(items: &[Draw], screen: (f32, f32), live: Option<(Vec3, f32, f32)
         }
     }
     out
+}
+
+/// Weltlinien für das Zeichnen mit Minecrafts Renderer: von, bis, Farbe, verdeckt.
+pub fn world_lines(items: &[Draw]) -> Vec<(Vec3, Vec3, [f32; 4], bool)> {
+    items
+        .iter()
+        .filter_map(|d| match d {
+            Draw::World { from, to, color, depth, .. } => Some((*from, *to, *color, *depth)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Enthält die Szene Dinge in der Welt? Dann muss sie jedes Bild neu gerechnet werden.
@@ -177,22 +190,24 @@ pub fn chunk_borders(cam: &Camera, unit: f32, dimension: i32, out: &mut Vec<Draw
     let (low, high) = heights(dimension);
     let (red, yellow, aqua, blue) = (rgb(0xFF0000, 1.0), rgb(0xFFFF00, 1.0), rgb(0x00AAAA, 1.0), rgb(0x3F3FFF, 1.0));
     let (thin, thick) = (unit.max(1.0), 2.0 * unit.max(1.0));
-    let up =
-        |x: f32, z: f32, width: f32, color, out: &mut Vec<Draw>| cam.line([x, low, z], [x, high, z], width, color, out);
+    // Wie in Java verschwinden alle Linien hinter Blöcken, bis auf die blauen Ecken des eigenen Chunks.
+    let up = |x: f32, z: f32, width: f32, color, depth: bool, out: &mut Vec<Draw>| {
+        cam.line([x, low, z], [x, high, z], width, color, depth, out)
+    };
     for dx in [-16.0, 0.0, 16.0, 32.0] {
         for dz in [-16.0, 0.0, 16.0, 32.0] {
-            up(x0 + dx, z0 + dz, thick, red, out);
+            up(x0 + dx, z0 + dz, thick, red, true, out);
         }
     }
     for k in (2..16).step_by(2) {
         let (o, c) = (k as f32, if k % 4 == 0 { aqua } else { yellow });
         for (x, z) in [(x0 + o, z0), (x0 + o, z1), (x0, z0 + o), (x1, z0 + o)] {
-            up(x, z, thin, c, out);
+            up(x, z, thin, c, true, out);
         }
     }
     let ring = |y: f32, width: f32, color, out: &mut Vec<Draw>| {
         for (a, b) in [([x0, z0], [x1, z0]), ([x1, z0], [x1, z1]), ([x1, z1], [x0, z1]), ([x0, z1], [x0, z0])] {
-            cam.line([a[0], y, a[1]], [b[0], y, b[1]], width, color, out);
+            cam.line([a[0], y, a[1]], [b[0], y, b[1]], width, color, true, out);
         }
     };
     let mut y = low;
@@ -206,7 +221,7 @@ pub fn chunk_borders(cam: &Camera, unit: f32, dimension: i32, out: &mut Vec<Draw
         y += 16.0;
     }
     for (x, z) in [(x0, z0), (x1, z0), (x0, z1), (x1, z1)] {
-        up(x, z, thick, blue, out);
+        up(x, z, thick, blue, false, out);
     }
 }
 
@@ -324,11 +339,17 @@ mod tests {
         chunk_borders(&c, 1.0, 0, &mut out);
         assert!(out.len() > 20 && out.iter().all(|d| matches!(d, Draw::World { .. })));
         // Ohne Kamera nichts, mit Kamera Linien auf dem Bildschirm.
-        assert!(resolve(&out, c.screen, None).is_empty());
+        assert!(resolve(&out, c.screen, None, false).is_empty());
         let mut scene = vec![Draw::Camera { eye: c.eye, yaw: 0.0, pitch: 0.0, fov: 90.0 }];
         scene.extend(out);
-        let lines = resolve(&scene, c.screen, None);
+        let lines = resolve(&scene, c.screen, None, false);
         assert!(lines.len() > 10 && lines.iter().all(|d| matches!(d, Draw::Line { .. })));
+        // Wie in Java gehen nur die blauen Ecken des eigenen Chunks ohne Verdeckung durch: vier Linien.
+        let flat = scene.iter().filter(|d| matches!(d, Draw::World { depth: false, .. })).count();
+        assert_eq!(flat, 4);
+        assert_eq!(world_lines(&scene).iter().filter(|l| l.3).count(), scene.len() - 1 - 4);
+        // Zeichnet das Plugin in der Welt, bleibt fürs Bild nichts.
+        assert!(resolve(&scene, c.screen, None, true).is_empty());
     }
 
     #[test]
@@ -363,9 +384,9 @@ mod tests {
     fn gelesene_kamera_ersetzt_die_des_clients_nur_in_der_naehe() {
         let scene = [
             Draw::Camera { eye: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov: 90.0 },
-            Draw::World { from: [0.0, 0.0, 10.0], to: [0.0, 1.0, 10.0], width: 1.0, color: [1.0; 4] },
+            Draw::World { from: [0.0, 0.0, 10.0], to: [0.0, 1.0, 10.0], width: 1.0, color: [1.0; 4], depth: true },
         ];
-        let x = |live| match resolve(&scene, (1000.0, 800.0), live)[..] {
+        let x = |live| match resolve(&scene, (1000.0, 800.0), live, false)[..] {
             [Draw::Line { from, .. }] => Some(from.0),
             _ => None,
         };

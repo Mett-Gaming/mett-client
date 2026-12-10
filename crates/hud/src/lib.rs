@@ -161,6 +161,8 @@ pub enum Draw {
         to: [f32; 3],
         width: f32,
         color: Color,
+        /// Hinter Blöcken verdeckt: Das Plugin zeichnet sie mit Minecrafts Renderer in der Welt, wenn es das kann.
+        depth: bool,
     },
     /// Kamera, wie der Client sie zuletzt sah: Sichtfeld und Rückfall, wenn das Plugin die Kamera nicht lesen kann.
     Camera {

@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::*;
 use windows::core::{Error, HSTRING, Result};
 
 const MAGIC: u32 = 0x4D48_5544;
-const API: u32 = 11;
+const API: u32 = 13;
 /// So lange darf der Client schweigen.
 pub const TIMEOUT_MS: u64 = 2000;
 const EVENTS: usize = 1024;
@@ -117,6 +117,9 @@ struct Block {
     zoom: [AtomicU32; 4],
     /// Stellen der eigenen Blickrichtung und Augenposition im Spiel; 0: keine. Gelten nur kurz, das Plugin prüft sie.
     camera: [AtomicU64; 2],
+    /// Stellen für das Zeichnen in der Welt (`compat::world3d`, absolut): Tabellenplatz, Abschicken, begin, vertex,
+    /// Material, Gruppe, Kennung, Zeichnen der Welt, verschiebbare Bytes dort. 0: unbekannt.
+    world3d: [AtomicU64; 9],
     written: AtomicU32,
     read: AtomicU32,
     events: [AtomicU64; EVENTS],
@@ -252,6 +255,12 @@ impl Server {
         vk != 0 && keys[range].iter().any(|k| k.load(SeqCst) == vk as u32)
     }
 
+    /// Stellen für das Zeichnen in der Welt, wenn der Client sie gefunden hat.
+    pub fn world3d(&self) -> Option<[u64; 9]> {
+        let w: [u64; 9] = std::array::from_fn(|i| self.map.block().world3d[i].load(SeqCst));
+        (self.alive() && w.iter().all(|v| *v != 0)).then_some(w)
+    }
+
     /// Stellen von Blickrichtung (Neigung, Richtung) und Augenposition, wenn der Client sie kennt.
     pub fn camera(&self) -> Option<(u64, u64)> {
         let c = &self.map.block().camera;
@@ -365,6 +374,10 @@ impl Client {
         let b = self.map.block();
         b.control.store(control, SeqCst);
         b.heartbeat.store(now().max(1), SeqCst);
+    }
+
+    pub fn set_world3d(&self, spots: [u64; 9]) {
+        self.map.block().world3d.iter().zip(spots).for_each(|(a, v)| a.store(v, SeqCst));
     }
 
     pub fn set_camera(&self, spots: Option<(u64, u64)>) {

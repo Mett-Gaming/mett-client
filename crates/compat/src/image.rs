@@ -41,6 +41,11 @@ impl<'a> Image<'a> {
         (!s.text.is_empty() && !s.rdata.is_empty()).then_some(s)
     }
 
+    /// Anfang des Abbilds im Prozess.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
     pub fn u16(&self, at: usize) -> Option<u16> {
         Some(u16::from_le_bytes(self.bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
     }

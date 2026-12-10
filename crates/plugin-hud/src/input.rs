@@ -14,6 +14,10 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static OLD: AtomicIsize = AtomicIsize::new(0);
 static INSIDE: AtomicU32 = AtomicU32::new(0);
 static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
+/// Beim Entladen gesetzt: Danach hängt sich nichts mehr ein, auch nicht ein Bild, das gerade noch gezeichnet wird.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Einhängen und Aushängen nie gleichzeitig.
+static SWAP: Mutex<()> = Mutex::new(());
 /// Zuletzt gemeldeter Stand, damit der Fenster-Thread bei Änderungen den Zeiger anpasst.
 static LAST: AtomicBool = AtomicBool::new(false);
 /// Es wird aus mehreren Threads gemeldet.
@@ -67,19 +71,28 @@ fn game_window() -> Option<HWND> {
     found
 }
 
+/// Beim Laden: Einhängen ist wieder erlaubt (in Tests lädt dieselbe DLL mehrmals).
+pub fn allow() {
+    STOPPED.store(false, SeqCst);
+}
+
 /// Ist die Eingabe schon eingehängt?
 pub fn installed() -> bool {
     WINDOW.load(SeqCst) != 0
 }
 
 pub fn install() -> bool {
+    let _swap = SWAP.lock().unwrap_or_else(|e| e.into_inner());
+    if STOPPED.load(SeqCst) || installed() {
+        return false;
+    }
     let Some(h) = game_window() else { return false };
     CHAT_OPEN.store(false, SeqCst);
     LAST.store(false, SeqCst);
     unsafe {
-        // Erst das Original merken, dann tauschen.
+        // Erst das Original merken, dann tauschen. Sind wir es selbst, nichts tun: sonst zeigte das Original auf uns.
         let old = GetWindowLongPtrW(h, GWLP_WNDPROC);
-        if old == 0 {
+        if old == 0 || old == wndproc as *const () as isize {
             return false;
         }
         OLD.store(old, SeqCst);
@@ -90,6 +103,7 @@ pub fn install() -> bool {
 
 /// `false`: Jemand sitzt inzwischen vor uns oder ein Aufruf läuft noch. Dann muss die DLL geladen bleiben.
 pub fn uninstall() -> bool {
+    STOPPED.store(true, SeqCst);
     CHAT_OPEN.store(false, SeqCst);
     let window = WINDOW.load(SeqCst);
     if window == 0 {
@@ -99,12 +113,15 @@ pub fn uninstall() -> bool {
     unsafe {
         // Noch in unserer Fensterfunktion: Zeiger zurückgeben.
         SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None);
-        WINDOW.store(0, SeqCst);
-        if GetWindowLongPtrW(h, GWLP_WNDPROC) != wndproc as *const () as isize {
-            // Fenster schon weg ist in Ordnung.
-            return !IsWindow(Some(h)).as_bool();
+        {
+            let _swap = SWAP.lock().unwrap_or_else(|e| e.into_inner());
+            WINDOW.store(0, SeqCst);
+            if GetWindowLongPtrW(h, GWLP_WNDPROC) != wndproc as *const () as isize {
+                // Fenster schon weg ist in Ordnung.
+                return !IsWindow(Some(h)).as_bool();
+            }
+            SetWindowLongPtrW(h, GWLP_WNDPROC, OLD.load(SeqCst));
         }
-        SetWindowLongPtrW(h, GWLP_WNDPROC, OLD.load(SeqCst));
         // Der Fenster-Thread ist danach sicher nicht mehr in unserem Code.
         let done = SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK, 3000, None);
         let mine = GetWindowThreadProcessId(h, None) == windows::Win32::System::Threading::GetCurrentThreadId();

@@ -111,6 +111,25 @@ impl Screen {
         self.loading = Some(std::thread::spawn(move || {
             let r =
                 plugins.load(pid, PLUGIN).and_then(|_| Client::open(pid).map_err(|_| "keine Verbindung zum Plugin"));
+            // Stellen für das Zeichnen in der Welt mit Minecrafts Renderer; fehlen sie, bleibt nur das.
+            if let (Ok(l), Ok((base, image))) = (&r, gamemem::image(pid))
+                && let Some(i) = compat::image::Image::new(base, &image)
+                && let Ok(w) = compat::world3d::find(&i)
+            {
+                let a = |o: usize| base + o as u64;
+                let spots = [a(w.slot), a(w.immediate), a(w.begin), a(w.vertex), a(w.material), a(w.group), w.hash];
+                l.set_world3d([
+                    spots[0],
+                    spots[1],
+                    spots[2],
+                    spots[3],
+                    spots[4],
+                    spots[5],
+                    spots[6],
+                    a(w.level),
+                    w.steal as u64,
+                ]);
+            }
             let note = match r {
                 Ok(l) => {
                     *shared.link.write().unwrap_or_else(|e| e.into_inner()) = Some(l);

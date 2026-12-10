@@ -12,10 +12,10 @@ pub struct Path {
 
 /// Bestimmt mit Minecraft 1.26.70 (Werkzeug `pfad`).
 pub const PATHS: &[Path] = &[
-    // Einstellungen: darin die Liste der einzelnen Einstellungen. Je Spielstart hängen sie an einer von zwei Stellen
-    // (gemessen am 09. und 10.12.2026); der andere Weg bricht dann unterwegs ab und fällt weg.
-    Path { name: "Einstellungen", steps: &[0x208, 0x278, 0x3e0] },
-    Path { name: "Einstellungen", steps: &[0xc8, 0x78, 0x3a8] },
+    // Einstellungen: Die Spielinstanz hält sie als gemeinsamen Zeiger (Objekt, Verwaltungsblock). Darin stehen die
+    // einzelnen Einstellungen als Felder bis über +0x1000, deshalb wird das Objekt selbst zur Wurzel (großes Fenster).
+    // Frühere Wege über Umwege wechselten mit jedem Spielstart.
+    Path { name: "Einstellungen", steps: &[0xeb0] },
     // Befehlsliste: einen Schritt davor.
     Path { name: "Befehle", steps: &[0x1e0, 0xd8] },
     // Verbindung zum Server: zwei Schritte davor.

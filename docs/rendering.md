@@ -103,8 +103,20 @@ der Teil abgeschaltet. Die eigene Kopie (Feature `messen`) bleibt als Messung, k
 - Texte: `Untagged Tessellator Mesh` (mehrfach im Code benutzt, Kandidat für Stellen um `renderMeshImmediately`),
   `Material_RenderMaterialGroup`, Materialnamen `selection_box`, `selection_overlay`.
 
+### Umgesetzt (10.12.2026, Feature `welt3d`, `compat::world3d`, `plugin-hud/src/world3d.rs`)
+- `_renderLevel` ruft das Spiel direkt auf, ein Tabellenplatz dafür wird nie benutzt. Eingehängt wird deshalb
+  `InGamePlayScreen::render` (Tabellenplatz, über seine Signatur).
+- Nach `_renderLevel` ist die Welt-Kamera schon abgebaut; Linien dort landen im Bildschirmraum. Gezeichnet wird daher in
+  `LevelRenderer::renderLevel`: das einzige Ziel, das `_renderLevel` direkt aufruft und dem es das Bild (`r8`) weitergibt.
+  Es wird umgeleitet (erste Befehle ohne Bezug auf ihre Adresse in eine Rücksprungstelle, `jmp [rip]` an ihre Stelle).
+  Geschrieben und zurückgebaut wird nur auf dem Zeichen-Thread vor dem Original von `render` bzw. unter derselben Sperre
+  beim Entladen. Gezeichnet wird nach dem Original, wie bei Latite.
+- `ScreenContext`: Farbe `+0x30` (4 Floats, Merker „gilt“ bei `+0x10`), Tessellator `+0xB0`. `begin(tess, 0, Art, Anzahl,
+  0)`, Linien = 4. Viertes Argument von `renderMeshImmediately`: genullte Auswahl (im Spiel 0x20 Byte).
+- Material: `MaterialPtr(&Ziel, Gruppe, &HashedString)`. `HashedString` = Kennung (FNV-1, 64 Bit), Zeiger `+0x08`,
+  Länge `+0x10`, Merker „geliehen“ `+0x28` = 1. Verdeckt: `selection_box` (deckend); ohne Verdeckung: `ui_fill_color`.
+- Punkte relativ zum Auge der Figur.
+
 ### Offen
-1. `_renderLevel` als Haken: Lage von `ScreenContext` → Tessellator und Farbe.
-2. Tessellator-Funktionen und `renderMeshImmediately` über ihre Aufrufe finden.
-3. Material: wie das Spiel `selection_overlay` holt.
-4. Kameraursprung im `LevelRenderer`.
+- Linien sind 1 Pixel breit; dicke Linien bräuchten schmale Vierecke.
+- Statustexte im Menü, dann aus dem Testschalter in normale Fassungen.

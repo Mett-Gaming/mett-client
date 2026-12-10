@@ -5,6 +5,8 @@ mod depth;
 mod hook;
 mod input;
 mod mouse;
+#[cfg(feature = "welt3d")]
+mod world3d;
 mod zoom;
 
 use hook::{Events, Probe};
@@ -123,10 +125,15 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         s.native = Some(n);
         s.sheets_new = true;
     }
-    // Nur für die Entwicklung: Welt-Tiefenpuffer kopieren.
-    #[cfg(feature = "messen")]
-    if let Some(q) = s.probe.queue_of(swap) {
-        depth::copy(&q);
+    // In der Welt zeichnen mit Minecrafts Renderer (noch Test).
+    #[cfg(feature = "welt3d")]
+    {
+        if let Some(w) = link(|l| l.world3d()).flatten() {
+            // Umgeleitet wird später auf dem Zeichen-Thread.
+            world3d::install(w);
+        }
+        let eye = link(|l| l.camera()).flatten().and_then(|(t, e)| camera_now(t, e)).map(|c| c.0);
+        world3d::set_eye(eye);
     }
     input::tick();
     // Der Client schickt oft dasselbe; neu gezeichnet wird nur, was sich ändert.
@@ -156,6 +163,9 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         s.sheets.clear();
         s.sheets_new = true;
     }
+    // Weltlinien für Minecrafts Renderer jedes Bild neu, auch leer: Sonst bliebe nach dem Abschalten das letzte Bild stehen.
+    #[cfg(feature = "welt3d")]
+    world3d::set_lines(if zoom::hides() { vec![] } else { hud::world::world_lines(&s.scene) });
     let Some(n) = &mut s.native else { return Ok(()) };
     if std::mem::take(&mut s.sheets_new) {
         changed = true;
@@ -166,7 +176,11 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         if hud::world::has_world(&s.scene) {
             // Dinge in der Welt: mit der Kamera dieses Bilds umrechnen, damit nichts hinterherhängt.
             let live = link(|l| l.camera()).flatten().and_then(|(turn, eye)| camera_now(turn, eye));
-            let scene = hud::world::resolve(&s.scene, (size.0 as f32, size.1 as f32), live);
+            #[cfg(feature = "welt3d")]
+            let in_world = world3d::active();
+            #[cfg(not(feature = "welt3d"))]
+            let in_world = false;
+            let scene = hud::world::resolve(&s.scene, (size.0 as f32, size.1 as f32), live, in_world);
             n.draw(&scene, true)?;
         } else {
             n.draw(&s.scene, changed)?;
@@ -202,6 +216,7 @@ pub unsafe extern "system" fn mett_plugin_load(_: *const Host) -> i32 {
             return 2;
         }
         // Ohne Fenster bleibt die Anzeige, nur die Eingabe fällt aus.
+        input::allow();
         input::install();
         // Ohne GameInput bleibt nur die Kamera beweglich.
         mouse::install();
@@ -223,6 +238,8 @@ pub extern "system" fn mett_plugin_unload() {
     let measured = depth::uninstall();
     #[cfg(not(feature = "messen"))]
     let measured = true;
+    #[cfg(feature = "welt3d")]
+    let measured = measured & world3d::uninstall();
     let clean = measured & input::uninstall() & mouse::uninstall() & hook::uninstall();
     if clean {
         if let Some(mut s) = STATE.lock().unwrap_or_else(|e| e.into_inner()).take()
