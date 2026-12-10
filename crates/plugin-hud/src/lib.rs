@@ -125,16 +125,20 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         s.native = Some(n);
         s.sheets_new = true;
     }
-    // In der Welt zeichnen mit Minecrafts Renderer (noch Test).
+    // In der Welt zeichnen mit Minecrafts Renderer. Eingehängt wird erst, wenn etwas in die Welt soll (Chunk-Grenzen,
+    // Hitboxen); ausgeschaltet bleibt das Spiel unberührt.
     #[cfg(feature = "welt3d")]
     {
-        if let Some(w) = link(|l| l.world3d()).flatten() {
+        let hitbox = link(|l| l.hitbox()).flatten();
+        if (hitbox.is_some() || hud::world::has_world(&s.scene))
+            && let Some(w) = link(|l| l.world3d()).flatten()
+        {
             // Umgeleitet wird später auf dem Zeichen-Thread.
             world3d::install(w);
         }
         let eye = link(|l| l.camera()).flatten().and_then(|(t, e)| camera_now(t, e)).map(|c| c.0);
         world3d::set_eye(eye);
-        world3d::set_hitbox(link(|l| l.hitbox()).flatten());
+        world3d::set_hitbox(hitbox);
     }
     input::tick();
     // Der Client schickt oft dasselbe; neu gezeichnet wird nur, was sich ändert.

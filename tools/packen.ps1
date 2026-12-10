@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $ziel = 'x86_64-pc-windows-msvc'
-cargo build --release --locked --target $ziel -p mett-core -p plugin-hud -p plugin-chat -p plugin-chatui -p plugin-zoom -p mett-client
+# `welt3d`: Chunk-Grenzen und Hitboxen mit Minecrafts Renderer (hängt sich erst ein, wenn eins davon an ist).
+cargo build --release --locked --target $ziel -p mett-core -p plugin-hud -p plugin-chat -p plugin-chatui -p plugin-zoom -p mett-client --features plugin-hud/welt3d
 if ($LASTEXITCODE) { throw 'Bau fehlgeschlagen' }
 $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
 $bau = Join-Path $meta.target_directory "$ziel\release"

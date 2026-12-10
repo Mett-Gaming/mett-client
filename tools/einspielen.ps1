@@ -1,5 +1,5 @@
 # Nur für die Entwicklung: neuen Stand in dist\client legen und den Client neu starten, während Minecraft läuft.
-# Vorher bauen (in PowerShell): $env:RUSTFLAGS='-C target-feature=+crt-static'; cargo build --release --target x86_64-pc-windows-msvc -p mett-core -p plugin-hud -p plugin-chat -p plugin-chatui -p plugin-zoom -p mett-client [--features mett-client/entwicklung]
+# Vorher bauen (in PowerShell): $env:RUSTFLAGS='-C target-feature=+crt-static'; cargo build --release --target x86_64-pc-windows-msvc -p mett-core -p plugin-hud -p plugin-chat -p plugin-chatui -p plugin-zoom -p mett-client --features plugin-hud/welt3d[,mett-client/entwicklung]
 $ErrorActionPreference = 'Continue'
 $mc = @(Get-Process Minecraft.Windows -ErrorAction SilentlyContinue)
 if ($mc.Count -ne 1) { "Abbruch: Minecraft $($mc.Count)"; exit }
