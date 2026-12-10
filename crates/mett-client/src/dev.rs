@@ -112,7 +112,8 @@ fn run(app: &mut App, line: &str) -> Result<String, String> {
             if !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c)) {
                 return Err("ungültige Adresse".into());
             }
-            link(&crate::pinned_link::url(host, port))
+            app.dev_join(host, port);
+            Ok("Beitritt angefordert".into())
         }
         other => Err(format!("unbekannter Befehl {other:?}")),
     }

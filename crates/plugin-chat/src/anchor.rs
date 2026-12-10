@@ -119,6 +119,55 @@ pub fn install(tables: &[u64], is_function: &dyn Fn(u64) -> bool, word: &dyn Fn(
     hooked.len() as u32
 }
 
+/// Zuletzt aufgerufenes Objekt je Eintrag einer weiteren Tabelle (`catch_table`), für den Client lesbar.
+#[unsafe(no_mangle)]
+pub static METT_CATCH: [AtomicU64; CATCH] = [const { AtomicU64::new(0) }; CATCH];
+
+/// So viele Einträge hat eine weitere Tabelle höchstens.
+pub const CATCH: usize = 32;
+
+/// Fangstellen in eine weitere Tabelle: je Eintrag eine eigene Stelle in `METT_CATCH`. Gelegt wird nur einmal.
+pub fn catch_table(table: u64, is_function: &dyn Fn(u64) -> bool, word: &dyn Fn(u64) -> Option<u64>) -> u32 {
+    static DONE: Mutex<bool> = Mutex::new(false);
+    let mut done = lock(&DONE);
+    if *done {
+        return 0;
+    }
+    let entries: Vec<(u64, u64)> = (0..CATCH)
+        .map(|i| table + i as u64 * 8)
+        .map_while(|slot| word(slot).filter(|f| is_function(*f)).map(|f| (slot, f)))
+        .collect();
+    if entries.is_empty() {
+        return 0;
+    }
+    let size = entries.len() * THUNK;
+    let code = unsafe { VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as *mut u8;
+    if code.is_null() {
+        return 0;
+    }
+    for (i, (_, original)) in entries.iter().enumerate() {
+        let c = thunk(METT_CATCH[i].as_ptr() as u64, *original);
+        unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), code.add(i * THUNK), THUNK) };
+    }
+    let mut old = PAGE_PROTECTION_FLAGS::default();
+    if unsafe { VirtualProtect(code as *const _, size, PAGE_EXECUTE_READ, &mut old) }.is_err() {
+        return 0;
+    }
+    let now: Vec<Hooked> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(i, (slot, original))| Hooked { slot, original, thunk: code as u64 + (i * THUNK) as u64 })
+        .collect();
+    let writes: Vec<(u64, u64)> = now.iter().map(|h| (h.slot, h.thunk)).collect();
+    if !unsafe { swap_all(&writes) } {
+        return 0;
+    }
+    let n = now.len() as u32;
+    lock(&HOOKED).extend(now);
+    *done = true;
+    n
+}
+
 /// Alles zurück. Die Fangstellen selbst bleiben im Speicher: Ein Aufruf könnte gerade hindurchlaufen.
 pub fn remove() {
     let hooked: Vec<Hooked> = lock(&HOOKED).drain(..).collect();
@@ -130,6 +179,7 @@ pub fn remove() {
         .collect();
     unsafe { swap_all(&back) };
     METT_ANCHOR.iter().for_each(|a| a.store(0, SeqCst));
+    METT_CATCH.iter().for_each(|a| a.store(0, SeqCst));
 }
 
 #[cfg(test)]

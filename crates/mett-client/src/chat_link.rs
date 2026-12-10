@@ -42,6 +42,8 @@ enum Job {
     /// Prozess und ob gerade gespielt wird; `None` schaltet ab.
     Want(Option<(u32, bool)>),
     Send(String),
+    /// Einem eigenen Server beitreten: Adresse, Port, Name.
+    Join(String, u16, String),
     Stop,
 }
 
@@ -51,6 +53,8 @@ struct Shared {
     commands: bool,
     /// Meldungen für den Nutzer, wenn etwas nicht ankam.
     notes: Vec<&'static str>,
+    /// Stand des Beitritts zu angepinnten Servern.
+    join: &'static str,
 }
 
 pub struct ChatLink {
@@ -63,7 +67,12 @@ pub struct ChatLink {
 impl ChatLink {
     pub fn start(plugins: Plugins) -> Self {
         let (jobs, inbox) = channel();
-        let shared = Arc::new(Mutex::new(Shared { state: State::Off("aus"), commands: false, notes: vec![] }));
+        let shared = Arc::new(Mutex::new(Shared {
+            state: State::Off("aus"),
+            commands: false,
+            notes: vec![],
+            join: "wird vorbereitet",
+        }));
         let s = shared.clone();
         let thread = std::thread::spawn(move || Worker::new(s, plugins).run(inbox));
         Self { jobs, shared, last: None, thread: Some(thread) }
@@ -78,6 +87,15 @@ impl ChatLink {
 
     pub fn send(&self, text: String) {
         let _ = self.jobs.send(Job::Send(text));
+    }
+
+    /// Einem eigenen Server beitreten, wie Minecrafts Menü es tut.
+    pub fn join(&self, host: &str, port: u16, name: &str) {
+        let _ = self.jobs.send(Job::Join(host.into(), port, name.into()));
+    }
+
+    pub fn join_state(&self) -> &'static str {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).join
     }
 
     pub fn state(&self) -> State {
@@ -119,6 +137,15 @@ struct Game {
     offset: usize,
     /// Fangstellen im Spiel gelegt.
     anchored: bool,
+    /// Stellen für den Beitritt zu eigenen Servern (absolut), oder warum nicht.
+    join: Result<JoinAt, &'static str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JoinAt {
+    table: u64,
+    join: u64,
+    add: u64,
 }
 
 /// So lange darf eine abgeschickte Nachricht auf die Suche warten; danach wird sie nie nachgeholt.
@@ -169,6 +196,7 @@ impl Worker {
                 Ok(Job::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok(Job::Want(w)) => self.want(w),
                 Ok(Job::Send(t)) => self.send(t),
+                Ok(Job::Join(host, port, name)) => self.join(&host, port, &name),
                 Err(_) => {}
             }
             self.step();
@@ -238,6 +266,12 @@ impl Worker {
         match analyse(pid).and_then(|g| self.plugins.load(pid, PLUGIN).map(|_| g)) {
             Ok(mut g) => {
                 g.anchored = self.anchor(pid, &g);
+                // Fangstelle für das Objekt des Menüs: Beim Öffnen von „Spielen“ hält das Plugin es fest.
+                if let (Ok(j), Some(dll)) = (g.join, self.plugins.path(PLUGIN)) {
+                    let n = mett_inject::call_export_text(pid, &dll, s!("mett_chat_catch"), &format!("{:x}", j.table));
+                    self.shared.lock().unwrap_or_else(|e| e.into_inner()).join =
+                        if n.is_ok_and(|n| n > 0) { "bereit" } else { "Fangstelle ließ sich nicht legen" };
+                }
                 self.game = Some(g);
             }
             Err(why) => {
@@ -249,6 +283,27 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Beitritt über das Chat-Plugin, im Hauptthread des Spiels.
+    fn join(&self, host: &str, port: u16, name: &str) {
+        let set = |t: &'static str| self.shared.lock().unwrap_or_else(|e| e.into_inner()).join = t;
+        let (Some(pid), Some(g)) = (self.pid, &self.game) else { return set("Minecraft noch nicht bereit") };
+        let Ok(j) = g.join else { return set(g.join.err().unwrap_or("nicht bereit")) };
+        let Some(dll) = self.plugins.path(PLUGIN) else { return set("Plugin fehlt") };
+        let l = compat::join::LAYOUT;
+        let text = format!(
+            "{:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {:x} {port} {host} {name}",
+            j.table, j.join, j.add, l.model, l.list, l.entries, l.stride, l.id, l.address
+        );
+        set(match mett_inject::call_export_text(pid, &dll, s!("mett_chat_join"), &text) {
+            Ok(1) => "Beitritt ausgelöst",
+            Ok(3) => "einmal „Spielen“ öffnen, dann geht der Knopf",
+            Ok(4) => "Aufbau des Menüs passt nicht zu dieser Spielversion",
+            Ok(5) => "Minecraft wollte den Server nicht eintragen",
+            Ok(6) => "Minecraft hat nicht reagiert",
+            _ => "Beitritt nicht angekommen",
+        });
     }
 
     /// Fangstellen in die Tabellen des HUD-Controllers legen.
@@ -385,7 +440,12 @@ fn analyse(pid: u32) -> Result<Game, &'static str> {
     let send = compat::chat_send::find(&image).map_err(|m| m.text())?;
     let tables = compat::hud_model::tables(&image).ok_or("HUD-Controller nicht eindeutig gefunden")?;
     let reader = Reader::open_for_scan(pid).map_err(|_| "Spiel nicht lesbar")?;
+    let at = |o: usize| base + o as u64;
+    let join = compat::join::find(&image)
+        .map(|j| JoinAt { table: at(j.table), join: at(j.join), add: at(j.add) })
+        .map_err(|m| m.text());
     Ok(Game {
+        join,
         reader,
         range: base..base + bytes.len() as u64,
         tables: tables.into_iter().map(|t| base + t as u64).collect(),

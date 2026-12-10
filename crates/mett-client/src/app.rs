@@ -107,7 +107,7 @@ pub struct App {
     /// Entwicklung: so tun, als würde gespielt, auch wenn Minecraft nicht vorne ist.
     dev_play: bool,
     /// Stand jedes Moduls, wie ihn das Menü zeigt.
-    states: [(&'static str, &'static str); 13],
+    states: [(&'static str, &'static str); 14],
     /// Zuletzt war die eigene Figur bekannt, und wann sie verschwand.
 
     /// Auf diesem angepinnten Server wurde gedrückt.
@@ -194,7 +194,7 @@ impl App {
             pin_armed: None,
             waypoint_held: false,
             dev_play: false,
-            states: [("", ""); 13],
+            states: [("", ""); 14],
 
             fov: None,
             shots: Shots::default(),
@@ -446,7 +446,11 @@ impl App {
         {
             let p = &self.config.pinned[i];
             self.pin_counts[2] += 1;
-            self.pin_counts[3] += window::open(&pinned_link::url(&p.host, p.port)) as u32;
+            // Den Link `minecraft://connect` gibt es seit 1.26.70 nicht mehr: Beitritt wie Minecrafts Menü.
+            if let Some(l) = &self.link {
+                l.join(&p.host, p.port, &p.name);
+                self.pin_counts[3] += 1;
+            }
         }
     }
 
@@ -501,7 +505,12 @@ impl App {
         let eye = self.allowed_eye(&b);
         let cam = eye.map(|e| hud::world::Camera { eye: e, yaw: b.yaw, pitch: b.pitch, fov, screen });
         if let Some(c) = cam.as_ref().filter(|_| self.module(Kind::ChunkBorders)) {
-            hud::world::chunk_borders(c, dpi, out);
+            // Das Plugin rechnet die Linien beim Zeichnen mit der Kamera um, die es selbst liest.
+            out.push(Draw::Camera { eye: c.eye, yaw: c.yaw, pitch: c.pitch, fov: c.fov });
+            hud::world::chunk_borders(c, dpi, b.dimension.unwrap_or(0), out);
+        }
+        if let Some(s) = &self.screen {
+            s.set_camera(b.spots.filter(|_| cam.is_some()));
         }
         if let (Some(c), Some(world)) = (cam.as_ref().filter(|_| self.module(Kind::Waypoints)), self.world_key(&b)) {
             let dim = b.dimension.unwrap_or(0);
@@ -762,6 +771,10 @@ impl App {
             ("Spielerliste", tab),
             ("Gegenstände", gear[0]),
             ("Effekte", gear[1]),
+            (
+                "Angepinnte Server",
+                self.link.as_ref().map_or("nur beim Start über den Mett Launcher", ChatLink::join_state),
+            ),
         ];
         self.sync();
     }
@@ -1492,6 +1505,13 @@ impl App {
         // Wartende Nachrichten suchen das Modell auch, solange Minecraft nicht vorne ist.
         self.link.as_ref().ok_or("Chat-Verbindung fehlt")?.send(text);
         Ok(())
+    }
+
+    #[cfg(feature = "entwicklung")]
+    pub fn dev_join(&self, host: &str, port: u16) {
+        if let Some(l) = &self.link {
+            l.join(host, port, host);
+        }
     }
 
     #[cfg(feature = "entwicklung")]

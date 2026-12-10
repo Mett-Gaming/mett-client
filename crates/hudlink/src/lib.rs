@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::*;
 use windows::core::{Error, HSTRING, Result};
 
 const MAGIC: u32 = 0x4D48_5544;
-const API: u32 = 10;
+const API: u32 = 11;
 /// So lange darf der Client schweigen.
 pub const TIMEOUT_MS: u64 = 2000;
 const EVENTS: usize = 1024;
@@ -115,6 +115,8 @@ struct Block {
     keys: [AtomicU32; 8],
     /// Zoom, näher, weiter, Zweit-Zoom.
     zoom: [AtomicU32; 4],
+    /// Stellen der eigenen Blickrichtung und Augenposition im Spiel; 0: keine. Gelten nur kurz, das Plugin prüft sie.
+    camera: [AtomicU64; 2],
     written: AtomicU32,
     read: AtomicU32,
     events: [AtomicU64; EVENTS],
@@ -250,6 +252,13 @@ impl Server {
         vk != 0 && keys[range].iter().any(|k| k.load(SeqCst) == vk as u32)
     }
 
+    /// Stellen von Blickrichtung (Neigung, Richtung) und Augenposition, wenn der Client sie kennt.
+    pub fn camera(&self) -> Option<(u64, u64)> {
+        let c = &self.map.block().camera;
+        let (turn, eye) = (c[0].load(SeqCst), c[1].load(SeqCst));
+        (self.alive() && turn != 0 && eye != 0).then_some((turn, eye))
+    }
+
     /// Zoom, näher, weiter, Zweit-Zoom.
     pub fn zoom_keys(&self) -> [u8; 4] {
         std::array::from_fn(|i| self.map.block().zoom[i].load(SeqCst) as u8)
@@ -356,6 +365,13 @@ impl Client {
         let b = self.map.block();
         b.control.store(control, SeqCst);
         b.heartbeat.store(now().max(1), SeqCst);
+    }
+
+    pub fn set_camera(&self, spots: Option<(u64, u64)>) {
+        let (turn, eye) = spots.unwrap_or_default();
+        let c = &self.map.block().camera;
+        c[0].store(turn, SeqCst);
+        c[1].store(eye, SeqCst);
     }
 
     pub fn set_zoom_keys(&self, keys: [u8; 4]) {

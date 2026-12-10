@@ -55,6 +55,14 @@ pub fn encode(items: &[Draw]) -> Vec<u8> {
                 f(&mut o, &[*x, *y, *unit, c[0], c[1], c[2], c[3]]);
                 t(&mut o, text);
             }
+            Draw::World { from: a, to: b, width, color: c } => {
+                o.push(7);
+                f(&mut o, &[a[0], a[1], a[2], b[0], b[1], b[2], *width, c[0], c[1], c[2], c[3]]);
+            }
+            Draw::Camera { eye: e, yaw, pitch, fov } => {
+                o.push(8);
+                f(&mut o, &[e[0], e[1], e[2], *yaw, *pitch, *fov]);
+            }
         }
     }
     o
@@ -134,6 +142,13 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Draw>> {
             5 => {
                 Draw::Line { from: (r.f32()?, r.f32()?), to: (r.f32()?, r.f32()?), width: r.f32()?, color: r.color()? }
             }
+            7 => Draw::World {
+                from: [r.f32()?, r.f32()?, r.f32()?],
+                to: [r.f32()?, r.f32()?, r.f32()?],
+                width: r.f32()?,
+                color: r.color()?,
+            },
+            8 => Draw::Camera { eye: [r.f32()?, r.f32()?, r.f32()?], yaw: r.f32()?, pitch: r.f32()?, fov: r.f32()? },
             _ => return None,
         });
     }

@@ -79,12 +79,14 @@ impl Screen {
         *self.shared.note.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Einmal je Takt. `ready`: Das Spielfenster ist da und vorne.
-    pub fn tick(&mut self, pid: Option<u32>, ready: bool, control: u32) {
+    /// Einmal je Takt. Geladen wird gleich nach dem Start des Spiels, bevor es seine Grafik aufbaut: Dann sieht das
+    /// Plugin auch die Tiefenpuffer, die Minecraft nur beim Start anlegt. `ready` ist dafür nicht mehr nötig.
+    pub fn tick(&mut self, pid: Option<u32>, _ready: bool, control: u32) {
         if pid != self.pid {
             self.pid = pid;
             self.tries = 0;
-            self.next = Instant::now() + Duration::from_secs(3);
+            // Kurz warten, bis der Prozess Module laden kann.
+            self.next = Instant::now() + Duration::from_millis(200);
             *self.shared.link.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
         if self.loading.as_ref().is_some_and(|l| l.is_finished()) {
@@ -95,12 +97,12 @@ impl Screen {
             Some(None) => *self.shared.link.write().unwrap_or_else(|e| e.into_inner()) = None,
             None => {}
         }
-        let Some(pid) = pid.filter(|_| ready && self.loading.is_none() && self.tries < 3) else { return };
+        let Some(pid) = pid.filter(|_| self.loading.is_none() && self.tries < 3) else { return };
         if Instant::now() < self.next {
             return;
         }
         self.tries += 1;
-        self.next = Instant::now() + Duration::from_secs(10);
+        self.next = Instant::now() + Duration::from_secs(3);
         self.last.clear();
         self.symbols = Arc::default();
         self.photos = None;
@@ -123,6 +125,11 @@ impl Screen {
     /// Bildgröße im Spiel, sobald gezeichnet wird.
     pub fn size(&self) -> Option<(f32, f32)> {
         self.link(|l| l.screen()).flatten().map(|s| (s.0 as f32, s.1 as f32))
+    }
+
+    /// Stellen von Blickrichtung und Auge, damit das Plugin die Kamera beim Zeichnen selbst liest.
+    pub fn set_camera(&self, spots: Option<(u64, u64)>) {
+        self.link(|l| l.set_camera(spots));
     }
 
     pub fn set_zoom_keys(&self, keys: [u8; 4]) {

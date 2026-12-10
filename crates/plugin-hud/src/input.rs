@@ -67,6 +67,11 @@ fn game_window() -> Option<HWND> {
     found
 }
 
+/// Ist die Eingabe schon eingehängt?
+pub fn installed() -> bool {
+    WINDOW.load(SeqCst) != 0
+}
+
 pub fn install() -> bool {
     let Some(h) = game_window() else { return false };
     CHAT_OPEN.store(false, SeqCst);

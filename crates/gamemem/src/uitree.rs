@@ -524,7 +524,7 @@ pub fn spot(r: &Reader, l: &Layout, name: &str) -> Option<Spot> {
 }
 
 /// Minecrafts Fadenkreuz.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Crosshair {
     pub at: u64,
     pub parent: u64,
@@ -596,6 +596,65 @@ pub fn visible(r: &Reader, l: &Layout) -> Option<Visible> {
     learn_visible(&pairs, l.bit)
 }
 
+/// Für die Entwicklung: Zählung je Bitpaar, wie `learn_visible` sie sieht.
+pub fn visible_debug(r: &Reader, l: &Layout, root: Option<u64>) -> String {
+    let pairs: Vec<(u32, u32)> = match root {
+        Some(root) => {
+            let nodes = subtree(r, l, root, MOST_TREE);
+            let flags: HashMap<u64, u32> = nodes.iter().map(|n| (n.at, n.flags)).collect();
+            nodes.iter().filter_map(|n| Some((*flags.get(&n.parent)?, n.flags))).collect()
+        }
+        None => {
+            let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+            let found = r.scan(&|at, b| {
+                let table = l.table.to_le_bytes();
+                let o = (0..b.len().saturating_sub(SPAN)).step_by(8);
+                o.filter(|o| b[*o..*o + 8] == table).map(|o| ((at + o) as u64, b[o..o + SPAN].to_vec())).collect()
+            });
+            let all: HashMap<u64, Vec<u8>> = found.into_iter().collect();
+            let mut pairs = vec![];
+            for (at, b) in &all {
+                let Some(p) = all.get(&long(b, l.parent)) else { continue };
+                if children(read, p, l.children, l.half).unwrap_or_default().contains(at) {
+                    pairs.push((short(p, l.flags), short(b, l.flags)));
+                }
+            }
+            pairs
+        }
+    };
+    let dirty = l.bit;
+    let clean: Vec<_> = pairs.iter().filter(|(p, c)| (p | c) & dirty == 0).collect();
+    let shown = clean.iter().fold(!dirty, |m, (p, c)| m & p & c);
+    let mut out = format!(
+        "{} Paare, {} sauber, gezeigt {shown:032b}
+",
+        pairs.len(),
+        clean.len()
+    );
+    let bits: Vec<u32> = (0..32).map(|i| 1 << i).filter(|b| shown & b != 0).collect();
+    for own in &bits {
+        for all in bits.iter().filter(|a| *a != own) {
+            let is = |f: u32, b: &u32| f & b != 0;
+            let (mut seen, mut wrong) = ([0usize; 3], 0);
+            for (p, c) in &pairs {
+                let (up, me, whole) = (is(*p, all), is(*c, own), is(*c, all));
+                match (up && me) == whole {
+                    true if whole => seen[0] += 1,
+                    true if up => seen[1] += 1,
+                    true if me => seen[2] += 1,
+                    true => {}
+                    false => wrong += 1,
+                }
+            }
+            out += &format!(
+                "selbst {own:x} alle {all:x}: {seen:?} falsch {wrong}
+"
+            );
+        }
+    }
+    out
+}
+
 /// Merker von Elternteil und Kind; `dirty`: noch nicht ausgerechnet.
 fn learn_visible(pairs: &[(u32, u32)], dirty: u32) -> Option<Visible> {
     let clean = pairs.iter().filter(|(p, c)| (p | c) & dirty == 0);
@@ -626,6 +685,98 @@ fn learn_visible(pairs: &[(u32, u32)], dirty: u32) -> Option<Visible> {
     only(fits.into_iter()).filter(|_| clean.count() >= ENOUGH)
 }
 
+/// Wurzel des Baums, in dem die Chat-Anzeige hängt.
+pub fn root_of(r: &Reader, l: &Layout, p: &Panel) -> Option<u64> {
+    let mut here = p.at;
+    for _ in 0..40 {
+        let mut b = vec![0u8; SPAN];
+        if here <= 0x10000 || !r.read(here as usize, &mut b).is_ok_and(|_| long(&b, 0) == l.table) {
+            return None;
+        }
+        if named(&b, l.name, ROOT) {
+            return Some(here);
+        }
+        here = long(&b, l.parent);
+    }
+    None
+}
+
+/// Für die Entwicklung: Namen und Lagen der Eltern bis zur Wurzel.
+pub fn chain_names(r: &Reader, l: &Layout, at: u64) -> Vec<(u64, String)> {
+    let mut out = vec![];
+    let mut here = at;
+    for _ in 0..40 {
+        let mut b = vec![0u8; SPAN];
+        if here <= 0x10000 || !r.read(here as usize, &mut b).is_ok_and(|_| long(&b, 0) == l.table) {
+            break;
+        }
+        let n = l.name as usize;
+        let len = long(&b, l.name + 16) as usize;
+        let name = if long(&b, l.name + 24) == 15 && len <= 15 {
+            String::from_utf8_lossy(&b[n..n + len]).into_owned()
+        } else {
+            format!("({len})")
+        };
+        out.push((here, name));
+        here = long(&b, l.parent);
+    }
+    out
+}
+
+/// So viele Elemente hat der Baum der Oberfläche höchstens.
+const MOST_TREE: usize = 20_000;
+
+/// Fadenkreuz und Sichtbarkeitsmerker aus dem Baum unter `root`: Er wird nur entlang der Kinder gelesen, ohne Suche.
+pub fn crosshair_in(r: &Reader, l: &Layout, root: u64) -> (Option<Crosshair>, Option<Visible>) {
+    let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    let nodes = subtree(r, l, root, MOST_TREE);
+    let cross = only(nodes.iter().filter(|n| n.name == CROSS).filter_map(|n| self::cross(read, l, n.at)));
+    let flags: HashMap<u64, u32> = nodes.iter().map(|n| (n.at, n.flags)).collect();
+    let pairs: Vec<(u32, u32)> = nodes.iter().filter_map(|n| Some((*flags.get(&n.parent)?, n.flags))).collect();
+    (cross, learn_visible(&pairs, l.bit))
+}
+
+/// So weit und so viel wird ab den Wurzeln nach dem Bildschirm des Fadenkreuzes gesucht.
+const CROSS_DEPTH: u32 = 4;
+const CROSS_MOST: usize = 30_000;
+const CROSS_WINDOW: usize = 0x400;
+
+/// Das Fadenkreuz entlang der Verweise ab `starts` (Wurzeln): Es liegt in einem eigenen Bildschirm, wenige Schritte vom
+/// HUD-Controller entfernt. Jeder Fund wird über Namen und Eltern geprüft; mehr als einer heißt keiner.
+pub fn crosshair_from(r: &Reader, l: &Layout, starts: &[u64]) -> Option<Crosshair> {
+    let read: Read = &|at, out| r.read(at as usize, out).is_ok();
+    let mut seen: HashSet<u64> = starts.iter().copied().collect();
+    let mut queue: std::collections::VecDeque<(u64, u32)> = starts.iter().map(|s| (*s, 0)).collect();
+    let mut found: HashSet<Crosshair> = HashSet::new();
+    let mut b = vec![0u8; CROSS_WINDOW];
+    let mut visited = 0;
+    while let Some((at, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > CROSS_MOST {
+            break;
+        }
+        if !read(at, &mut b) {
+            continue;
+        }
+        // Ein Element: Steht das Fadenkreuz unter seinen Kindern?
+        if long(&b, 0) == l.table {
+            for c in children(read, &b, l.children, l.half).unwrap_or_default() {
+                found.extend(cross(read, l, c));
+            }
+        }
+        if depth >= CROSS_DEPTH {
+            continue;
+        }
+        for w in b.as_chunks::<8>().0 {
+            let p = u64::from_le_bytes(*w);
+            if p > 0x10000 && p.is_multiple_of(8) && p < 0x7FF0_0000_0000 && seen.insert(p) {
+                queue.push_back((p, depth + 1));
+            }
+        }
+    }
+    only(found.into_iter())
+}
+
 /// Das eine Fadenkreuz der offenen Welt.
 pub fn crosshair(r: &Reader, l: &Layout) -> Option<Crosshair> {
     let read: Read = &|at, out| r.read(at as usize, out).is_ok();
@@ -654,6 +805,8 @@ pub struct Node {
     pub at: u64,
     pub name: String,
     pub parts: Vec<u64>,
+    pub parent: u64,
+    pub flags: u32,
 }
 
 /// Alle Elemente unter `at`, die ihre Eltern auch als Kind führen; höchstens `most`.
@@ -686,7 +839,7 @@ pub fn subtree(r: &Reader, l: &Layout, at: u64, most: usize) -> Vec<Node> {
         if let Some(kids) = children(read, &b, l.children, l.half) {
             todo.extend(kids.into_iter().rev().map(|k| (depth + 1, k)));
         }
-        out.push(Node { depth, at: here, name, parts });
+        out.push(Node { depth, at: here, name, parts, parent: long(&b, l.parent), flags: short(&b, l.flags) });
     }
     out
 }

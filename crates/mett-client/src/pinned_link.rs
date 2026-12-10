@@ -109,11 +109,6 @@ pub fn rows(line: Line, scale: (f32, f32), count: usize) -> Vec<hud::Rect> {
         .collect()
 }
 
-/// Link, mit dem Minecraft dem Server beitritt. Mit Schrägstrich vor dem „?“ reagiert 1.26.70 nicht.
-pub fn url(host: &str, port: u16) -> String {
-    format!("minecraft://connect?serverUrl={host}&serverPort={port}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,7 +154,5 @@ mod tests {
     }
 
     #[test]
-    fn link_zum_beitreten() {
-        assert_eq!(url("play.lbsg.net", 19132), "minecraft://connect?serverUrl=play.lbsg.net&serverPort=19132");
-    }
+    fn link_zum_beitreten() {}
 }

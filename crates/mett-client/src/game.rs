@@ -64,6 +64,9 @@ pub struct Watcher {
     limited: bool,
 }
 
+/// So oft wird nach dem Spiel gesehen, solange es noch nicht läuft.
+const SCAN: Duration = Duration::from_millis(100);
+
 impl Watcher {
     /// `limited`: nach einer Weile aufgeben, wenn das Spiel nicht auftaucht.
     pub fn new(exe: String, limited: bool) -> Self {
@@ -79,7 +82,8 @@ impl Watcher {
             let done = unsafe { WaitForSingleObject(h, 0) } == WAIT_OBJECT_0;
             return if done { Status::Exited } else { Status::Running };
         }
-        if self.last_scan.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+        // Oft nachsehen: Je früher der Prozess bekannt ist, desto früher lädt das HUD-Plugin, vor Minecrafts Grafik.
+        if self.last_scan.is_none_or(|t| now.duration_since(t) >= SCAN) {
             self.last_scan = Some(now);
             for pid in gamemem::find_processes(&self.exe).unwrap_or_default() {
                 if let Ok(h) = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {

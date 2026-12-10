@@ -1,5 +1,7 @@
 //! Bildschirm und Eingabe von Mett im Spiel: zeichnet, was der Client schickt, und meldet ihm Eingaben. Was gezeigt
 //! wird und was Eingaben bedeuten, entscheidet der Client.
+#[cfg(feature = "messen")]
+mod depth;
 mod hook;
 mod input;
 mod mouse;
@@ -82,7 +84,30 @@ impl Events for Hud {
     }
 }
 
+/// Blickrichtung und Auge der eigenen Figur, gelesen an den Stellen, die der Client genannt hat. Gelesen wird über
+/// `ReadProcessMemory`: Ist die Stelle inzwischen frei, schlägt das nur fehl. Unsinnige Werte gelten nicht.
+fn camera_now(turn: u64, eye: u64) -> Option<([f32; 3], f32, f32)> {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let read = |at: u64, out: &mut [u8]| unsafe {
+        ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), out.len(), None).is_ok()
+    };
+    let (mut t, mut e) = ([0u8; 8], [0u8; 12]);
+    if !read(turn, &mut t) || !read(eye, &mut e) {
+        return None;
+    }
+    let f = |b: &[u8], i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (pitch, yaw) = (f(&t, 0), f(&t, 4));
+    let at = [f(&e, 0), f(&e, 4), f(&e, 8)];
+    let sane = pitch.abs() <= 90.5 && yaw.abs() <= 360.5 && at.iter().all(|v| v.is_finite() && v.abs() < 3.0e7);
+    sane.then_some((at, yaw, pitch))
+}
+
 fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
+    // Früh geladen gibt es das Spielfenster beim Laden noch nicht: Eingabe nachholen, sobald gezeichnet wird.
+    if !input::installed() {
+        input::install();
+    }
     if s.native.as_ref().is_some_and(|n| !n.is_for(swap)) {
         s.native = None;
     }
@@ -97,6 +122,11 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         }
         s.native = Some(n);
         s.sheets_new = true;
+    }
+    // Nur für die Entwicklung: Welt-Tiefenpuffer kopieren.
+    #[cfg(feature = "messen")]
+    if let Some(q) = s.probe.queue_of(swap) {
+        depth::copy(&q);
     }
     input::tick();
     // Der Client schickt oft dasselbe; neu gezeichnet wird nur, was sich ändert.
@@ -133,7 +163,14 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
     }
     let size = n.size()?;
     if !s.scene.is_empty() && !zoom::hides() {
-        n.draw(&s.scene, changed)?;
+        if hud::world::has_world(&s.scene) {
+            // Dinge in der Welt: mit der Kamera dieses Bilds umrechnen, damit nichts hinterherhängt.
+            let live = link(|l| l.camera()).flatten().and_then(|(turn, eye)| camera_now(turn, eye));
+            let scene = hud::world::resolve(&s.scene, (size.0 as f32, size.1 as f32), live);
+            n.draw(&scene, true)?;
+        } else {
+            n.draw(&s.scene, changed)?;
+        }
     }
     let frames = METT_HUD[0].fetch_add(1, SeqCst) + 1;
     link(|l| l.report(size, frames, METT_HUD[1].load(SeqCst)));
@@ -168,6 +205,9 @@ pub unsafe extern "system" fn mett_plugin_load(_: *const Host) -> i32 {
         input::install();
         // Ohne GameInput bleibt nur die Kamera beweglich.
         mouse::install();
+        // Nur für die Entwicklung: Tiefenpuffer des Spiels messen.
+        #[cfg(feature = "messen")]
+        let _ = depth::install();
         *s =
             Some(State { probe, native: None, failures: 0, scene: vec![], sheets: BTreeMap::new(), sheets_new: false });
         0
@@ -179,7 +219,11 @@ pub unsafe extern "system" fn mett_plugin_load(_: *const Host) -> i32 {
 pub extern "system" fn mett_plugin_unload() {
     // Ab hier meldet sich niemand mehr; der Client merkt es daran.
     zoom::clear();
-    let clean = input::uninstall() & mouse::uninstall() & hook::uninstall();
+    #[cfg(feature = "messen")]
+    let measured = depth::uninstall();
+    #[cfg(not(feature = "messen"))]
+    let measured = true;
+    let clean = measured & input::uninstall() & mouse::uninstall() & hook::uninstall();
     if clean {
         if let Some(mut s) = STATE.lock().unwrap_or_else(|e| e.into_inner()).take()
             && let Some(n) = &mut s.native

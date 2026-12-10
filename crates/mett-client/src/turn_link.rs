@@ -43,6 +43,8 @@ pub struct Body {
     pub dead: Option<bool>,
     /// Eigene Welt: Dann führt das Spiel ein zweites Verzeichnis der Bausteine für die eingebaute Welt.
     pub local: Option<bool>,
+    /// Stellen von Blickrichtung und Auge im Spiel, für das HUD-Plugin. Gelten nur kurz.
+    pub spots: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,7 +231,12 @@ impl Worker {
         let (Some(r), Some(o), Some(s)) = (&self.reader, &self.own, &self.stores) else {
             return Body { yaw, pitch, ..Default::default() };
         };
-        let eye = s.position.and_then(|p| o.value(r, &p, 12)).and_then(|v| position(&v));
+        let eye_at = s.position.and_then(|p| o.value_at(r, &p, 12));
+        let eye = eye_at.and_then(|at| {
+            let mut v = [0u8; 12];
+            r.read(at as usize, &mut v).ok().and_then(|_| position(&v))
+        });
+        let spots = o.turn_at(r).zip(eye_at.filter(|_| eye.is_some()));
         let now = Instant::now();
         // Aus zwei Messungen, mindestens 100 ms auseinander.
         let speed = match (eye, self.last) {
@@ -265,7 +272,7 @@ impl Worker {
         gamemem::attributes::set_list(r.pid(), list);
         let roots: Vec<u64> = [pointer(s.actor), pointer(s.effects), list].into_iter().flatten().collect();
         gamemem::roots::set_group(r.pid(), "figur", roots);
-        Body { yaw, pitch, eye, speed, dimension, dead, local: s.local }
+        Body { yaw, pitch, eye, speed, dimension, dead, local: s.local, spots }
     }
 }
 

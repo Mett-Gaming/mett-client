@@ -192,6 +192,8 @@ fn bounds(d: &Draw) -> Option<Rect> {
             Some(grow(&r, width + 2.0))
         }
         Draw::Game { .. } | Draw::Invert(_) => None,
+        // Wird vor dem Zeichnen in Linien umgerechnet; übrig gebliebene zeichnen nichts.
+        Draw::World { .. } | Draw::Camera { .. } => Some(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }),
     }
 }
 

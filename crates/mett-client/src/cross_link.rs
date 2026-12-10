@@ -12,7 +12,8 @@ use windows::core::s;
 
 const LOOK: Duration = Duration::from_millis(250);
 const FIRST: Duration = Duration::from_millis(500);
-const SLOWEST: Duration = Duration::from_secs(60);
+/// Nach Fehlversuchen nicht seltener als so: Sonst steht das Fadenkreuz lange da.
+const SLOWEST: Duration = Duration::from_secs(8);
 /// Nach einem Menü nicht gleich wieder alles durchsuchen.
 const REST: Duration = Duration::from_secs(30);
 
@@ -165,9 +166,16 @@ impl Worker {
             g.layout = uitree::layout(&g.reader, &g.image);
         }
         let l = g.layout.ok_or("Aufbau der Oberfläche nicht eindeutig erkannt")?;
-        let c = uitree::crosshair(&g.reader, &l).ok_or("nicht eindeutig gefunden")?;
+        // Über den Baum der Chat-Anzeige, ohne Suche; sonst wie früher im Gelesenen.
+        let root = uitree::panel(&g.reader, &l).and_then(|p| uitree::root_of(&g.reader, &l, &p));
+        let (near, seen) = root.map_or((None, None), |root| uitree::crosshair_in(&g.reader, &l, root));
+        let starts = gamemem::roots::get(g.pid);
+        let c = near
+            .or_else(|| uitree::crosshair_from(&g.reader, &l, &starts))
+            .or_else(|| uitree::crosshair(&g.reader, &l))
+            .ok_or("nicht eindeutig gefunden")?;
         if g.visible.is_none() {
-            g.visible = uitree::visible(&g.reader, &l);
+            g.visible = seen.or_else(|| uitree::visible(&g.reader, &l));
         }
         g.visible.ok_or("Merker „sichtbar“ nicht eindeutig erkannt")?;
         self.plugins.load(pid, PLUGIN)?;

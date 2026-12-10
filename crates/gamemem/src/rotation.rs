@@ -281,6 +281,22 @@ impl Own {
     }
 
     fn read_with(&self, read: Read) -> Option<(f32, f32)> {
+        let mut b = [0u8; VALUE];
+        if !read(self.turn_with(read)?, &mut b) {
+            return None;
+        }
+        let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let sane = |p: f32, y: f32| p.abs() <= 90.5 && y.abs() <= 360.5 && (p == 0.0 || p.abs() > 1e-20);
+        (sane(f(0), f(4)) && sane(f(8), f(12))).then_some((f(0), f(4)))
+    }
+
+    /// Stelle der Blickrichtung im Spiel: Neigung, dann Richtung. Gilt nur, bis das Spiel die Liste umsortiert; wer dort
+    /// liest, prüft die Werte.
+    pub fn turn_at(&self, r: &Reader) -> Option<u64> {
+        self.turn_with(&|at, out| r.read(at as usize, out).is_ok())
+    }
+
+    fn turn_with(&self, read: Read) -> Option<u64> {
         let mut stores = [[0u8; SPAN]; 2];
         for (k, b) in stores.iter_mut().enumerate() {
             let table = read(self.stores[k], b).then(|| long(b, 0))?;
@@ -297,13 +313,7 @@ impl Own {
         if at >= n.div_ceil(count).next_power_of_two() && count > 1 {
             return None;
         }
-        let mut b = [0u8; VALUE];
-        if !read(word(read, pages)?.checked_add((at * VALUE) as u64)?, &mut b) {
-            return None;
-        }
-        let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        let sane = |p: f32, y: f32| p.abs() <= 90.5 && y.abs() <= 360.5 && (p == 0.0 || p.abs() > 1e-20);
-        (sane(f(0), f(4)) && sane(f(8), f(12))).then_some((f(0), f(4)))
+        word(read, pages)?.checked_add((at * VALUE) as u64)
     }
 }
 
@@ -513,6 +523,12 @@ impl Own {
 
     /// `size` Byte des Werts der eigenen Figur. `None`, wenn sie ihn nicht hat oder etwas nicht mehr stimmt.
     pub fn value(&self, r: &Reader, s: &Store, size: usize) -> Option<Vec<u8>> {
+        let mut v = vec![0u8; size];
+        r.read(self.value_at(r, s, size)? as usize, &mut v).is_ok().then_some(v)
+    }
+
+    /// Stelle des Werts der eigenen Figur (`size` Byte je Figur). Gilt nur, bis das Spiel die Liste umsortiert.
+    pub fn value_at(&self, r: &Reader, s: &Store, size: usize) -> Option<u64> {
         let read: Read = &|at, out| r.read(at as usize, out).is_ok();
         let b = self.bytes(read, s)?;
         let (at, n) = place(read, &b, self.list, self.me(read)?)?;
@@ -520,8 +536,7 @@ impl Own {
         if at >= n.div_ceil(count).next_power_of_two() && count > 1 {
             return None;
         }
-        let mut v = vec![0u8; size];
-        read(word(read, pages)?.checked_add((at * size) as u64)?, &mut v).then_some(v)
+        word(read, pages)?.checked_add((at * size) as u64)
     }
 
     fn bytes(&self, read: Read, s: &Store) -> Option<[u8; SPAN]> {

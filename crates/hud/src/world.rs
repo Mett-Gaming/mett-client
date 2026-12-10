@@ -75,15 +75,84 @@ impl Camera {
         Some((self.on_screen(la), self.on_screen(lb)))
     }
 
+    /// Strecke in der Welt; umgerechnet wird erst beim Zeichnen (`resolve`).
     fn line(&self, a: Vec3, b: Vec3, width: f32, color: [f32; 4], out: &mut Vec<Draw>) {
-        if let Some((from, to)) = self.segment(a, b) {
-            // Weit außerhalb nicht zeichnen; Direct2D mag riesige Zahlen nicht.
-            let far = |p: (f32, f32)| p.0.abs() > 1e5 || p.1.abs() > 1e5;
-            if !far(from) && !far(to) {
-                out.push(Draw::Line { from, to, width, color });
+        out.push(Draw::World { from: a, to: b, width, color });
+    }
+
+    fn screen_line(&self, a: Vec3, b: Vec3, width: f32, color: [f32; 4], out: &mut Vec<Draw>) {
+        // Am Bildrand abschneiden: Nah am Auge liegen die Enden langer Linien weit draußen, Direct2D mag riesige Zahlen
+        // nicht, und verwerfen würde die ganze Linie verschwinden lassen.
+        let edge = (-MARGIN, -MARGIN, self.screen.0 + MARGIN, self.screen.1 + MARGIN);
+        if let Some((from, to)) = self.segment(a, b).and_then(|(p, q)| clip(p, q, edge)) {
+            out.push(Draw::Line { from, to, width, color });
+        }
+    }
+}
+
+/// So weit über den Bildrand hinaus wird gezeichnet.
+const MARGIN: f32 = 64.0;
+
+/// Strecke auf ein Rechteck (links, oben, rechts, unten) kürzen (Liang-Barsky). `None`, wenn sie ganz draußen liegt.
+fn clip(p: (f32, f32), q: (f32, f32), r: (f32, f32, f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (d, e) in [(-dx, p.0 - r.0), (dx, r.2 - p.0), (-dy, p.1 - r.1), (dy, r.3 - p.1)] {
+        if !(d.is_finite() && e.is_finite()) {
+            return None;
+        }
+        if d == 0.0 {
+            if e < 0.0 {
+                return None;
+            }
+        } else {
+            let t = e / d;
+            if d < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
             }
         }
     }
+    (t0 <= t1).then_some(((p.0 + t0 * dx, p.1 + t0 * dy), (p.0 + t1 * dx, p.1 + t1 * dy)))
+}
+
+/// So weit darf das Auge, das das Plugin liest, von dem des Clients abweichen. Weiter heißt: Die Stelle gehört nicht
+/// mehr zur eigenen Figur (das Spiel hat umsortiert), dann gilt die Kamera des Clients.
+const LIVE_DRIFT: f32 = 4.0;
+
+/// Weltstrecken in Bildschirmlinien umrechnen. Die Kamera kommt aus `Draw::Camera`; `live` (Auge, Richtung, Neigung),
+/// wie das Plugin sie gerade gelesen hat, ersetzt sie, wenn das Auge nah genug an dem des Clients liegt.
+pub fn resolve(items: &[Draw], screen: (f32, f32), live: Option<(Vec3, f32, f32)>) -> Vec<Draw> {
+    let mut cam: Option<Camera> = None;
+    let mut out = Vec::with_capacity(items.len());
+    for d in items {
+        match d {
+            Draw::Camera { eye, yaw, pitch, fov } => {
+                let mut c = Camera { eye: *eye, yaw: *yaw, pitch: *pitch, fov: *fov, screen };
+                if let Some((e, y, p)) = live {
+                    let d = sub(e, *eye);
+                    let sane = e.iter().all(|v| v.is_finite()) && y.is_finite() && p.abs() <= 90.5;
+                    if sane && dot(d, d).sqrt() <= LIVE_DRIFT {
+                        (c.eye, c.yaw, c.pitch) = (e, y, p);
+                    }
+                }
+                cam = Some(c);
+            }
+            Draw::World { from, to, width, color } => {
+                if let Some(c) = &cam {
+                    c.screen_line(*from, *to, *width, *color, &mut out);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
+/// Enthält die Szene Dinge in der Welt? Dann muss sie jedes Bild neu gerechnet werden.
+pub fn has_world(items: &[Draw]) -> bool {
+    items.iter().any(|d| matches!(d, Draw::World { .. }))
 }
 
 /// Chunk, in dem ein Punkt liegt.
@@ -91,31 +160,53 @@ pub fn chunk_of(x: f32, z: f32) -> (i32, i32) {
     ((x.floor() as i32).div_euclid(16), (z.floor() as i32).div_euclid(16))
 }
 
-/// Grenzen des eigenen Chunks: senkrechte Linien alle vier Blöcke, waagrechte Ringe alle vier Blöcke rund ums Auge.
-pub fn chunk_borders(cam: &Camera, unit: f32, out: &mut Vec<Draw>) {
+/// Höhe der Welt je Dimension (0 Oberwelt, 1 Nether, 2 End): unterste und oberste Blockgrenze.
+pub fn heights(dimension: i32) -> (f32, f32) {
+    if dimension == 0 { (-64.0, 320.0) } else { (0.0, 256.0) }
+}
+
+/// Chunk-Grenzen wie in Java (F3+G), fest in der Welt über die ganze Höhe:
+/// - rot: Ecken des eigenen Chunks und der Nachbar-Chunks,
+/// - am eigenen Chunk senkrecht alle 2 Blöcke gelb, alle 4 türkis,
+/// - waagrecht alle 2 Blöcke gelb, alle 8 türkis,
+/// - blau: Grenzen der 16 Blöcke hohen Abschnitte und die Ecken des eigenen Chunks.
+pub fn chunk_borders(cam: &Camera, unit: f32, dimension: i32, out: &mut Vec<Draw>) {
     let (cx, cz) = chunk_of(cam.eye[0], cam.eye[2]);
     let (x0, z0) = ((cx * 16) as f32, (cz * 16) as f32);
     let (x1, z1) = (x0 + 16.0, z0 + 16.0);
-    // Nur um die Füße herum: Ringe unter dem Boden schienen durch, weil es keine Tiefe gibt.
-    let feet = cam.eye[1] - EYE;
-    let low = (feet / 2.0).floor() * 2.0;
-    let (low, high) = (low.max(-64.0), (low + 16.0).min(320.0));
-    let edge = rgb(0xF0D040, 0.9);
-    let corner = rgb(0x4080FF, 1.0);
-    let w = unit.max(1.0);
-    for i in 0..=4 {
-        let o = i as f32 * 4.0;
-        let (c, width) = if i == 0 || i == 4 { (corner, 2.0 * w) } else { (edge, w) };
-        for (x, z) in [(x0 + o, z0), (x0 + o, z1), (x0, z0 + o), (x1, z0 + o)] {
-            cam.line([x, low, z], [x, high, z], width, c, out);
+    let (low, high) = heights(dimension);
+    let (red, yellow, aqua, blue) = (rgb(0xFF0000, 1.0), rgb(0xFFFF00, 1.0), rgb(0x00AAAA, 1.0), rgb(0x3F3FFF, 1.0));
+    let (thin, thick) = (unit.max(1.0), 2.0 * unit.max(1.0));
+    let up =
+        |x: f32, z: f32, width: f32, color, out: &mut Vec<Draw>| cam.line([x, low, z], [x, high, z], width, color, out);
+    for dx in [-16.0, 0.0, 16.0, 32.0] {
+        for dz in [-16.0, 0.0, 16.0, 32.0] {
+            up(x0 + dx, z0 + dz, thick, red, out);
         }
+    }
+    for k in (2..16).step_by(2) {
+        let (o, c) = (k as f32, if k % 4 == 0 { aqua } else { yellow });
+        for (x, z) in [(x0 + o, z0), (x0 + o, z1), (x0, z0 + o), (x1, z0 + o)] {
+            up(x, z, thin, c, out);
+        }
+    }
+    let ring = |y: f32, width: f32, color, out: &mut Vec<Draw>| {
+        for (a, b) in [([x0, z0], [x1, z0]), ([x1, z0], [x1, z1]), ([x1, z1], [x0, z1]), ([x0, z1], [x0, z0])] {
+            cam.line([a[0], y, a[1]], [b[0], y, b[1]], width, color, out);
+        }
+    };
+    let mut y = low;
+    while y <= high {
+        ring(y, thin, if (y as i32).rem_euclid(8) == 0 { aqua } else { yellow }, out);
+        y += 2.0;
     }
     let mut y = low;
     while y <= high {
-        for (a, b) in [([x0, z0], [x1, z0]), ([x1, z0], [x1, z1]), ([x1, z1], [x0, z1]), ([x0, z1], [x0, z0])] {
-            cam.line([a[0], y, a[1]], [b[0], y, b[1]], w, edge, out);
-        }
-        y += 2.0;
+        ring(y, thick, blue, out);
+        y += 16.0;
+    }
+    for (x, z) in [(x0, z0), (x1, z0), (x0, z1), (x1, z1)] {
+        up(x, z, thick, blue, out);
     }
 }
 
@@ -229,8 +320,60 @@ mod tests {
     #[test]
     fn chunk_grenzen_zeichnen_linien() {
         let mut out = vec![];
-        chunk_borders(&Camera { eye: [8.0, 70.0, 8.0], ..cam(0.0, 0.0) }, 1.0, &mut out);
-        assert!(out.len() > 20 && out.iter().all(|d| matches!(d, Draw::Line { .. })));
+        let c = Camera { eye: [8.0, 70.0, 8.0], ..cam(0.0, 0.0) };
+        chunk_borders(&c, 1.0, 0, &mut out);
+        assert!(out.len() > 20 && out.iter().all(|d| matches!(d, Draw::World { .. })));
+        // Ohne Kamera nichts, mit Kamera Linien auf dem Bildschirm.
+        assert!(resolve(&out, c.screen, None).is_empty());
+        let mut scene = vec![Draw::Camera { eye: c.eye, yaw: 0.0, pitch: 0.0, fov: 90.0 }];
+        scene.extend(out);
+        let lines = resolve(&scene, c.screen, None);
+        assert!(lines.len() > 10 && lines.iter().all(|d| matches!(d, Draw::Line { .. })));
+    }
+
+    #[test]
+    fn chunk_grenzen_haengen_nicht_an_der_hoehe() {
+        // Springen ändert nichts: Die Linien stehen fest in der Welt, über die ganze Höhe.
+        let at = |y: f32| {
+            let mut out = vec![];
+            chunk_borders(&Camera { eye: [8.0, y, 8.0], ..cam(0.0, 0.0) }, 1.0, 0, &mut out);
+            out
+        };
+        assert_eq!(at(70.0), at(71.3));
+        let ys: Vec<f32> = at(70.0)
+            .iter()
+            .filter_map(|d| if let Draw::World { from, .. } = d { Some(from[1]) } else { None })
+            .collect();
+        assert!(ys.contains(&-64.0) && ys.contains(&318.0));
+    }
+
+    #[test]
+    fn lange_linien_werden_am_rand_gekuerzt_statt_verworfen() {
+        // Senkrechte Linie dicht vor dem Auge über die ganze Höhe: Ihre Enden liegen weit außerhalb des Bilds.
+        let c = cam(0.0, 0.0);
+        let mut out = vec![];
+        c.screen_line([0.0, -100.0, 0.2], [0.0, 300.0, 0.2], 1.0, [1.0; 4], &mut out);
+        let [Draw::Line { from, to, .. }] = out[..] else { panic!("{out:?}") };
+        assert!(from.1 >= -MARGIN && to.1 <= c.screen.1 + MARGIN && (from.0 - 500.0).abs() < 0.01);
+        assert_eq!(clip((-10.0, -10.0), (-5.0, -5.0), (0.0, 0.0, 10.0, 10.0)), None);
+        assert_eq!(clip((-10.0, 5.0), (20.0, 5.0), (0.0, 0.0, 10.0, 10.0)), Some(((0.0, 5.0), (10.0, 5.0))));
+    }
+
+    #[test]
+    fn gelesene_kamera_ersetzt_die_des_clients_nur_in_der_naehe() {
+        let scene = [
+            Draw::Camera { eye: [0.0, 0.0, 0.0], yaw: 0.0, pitch: 0.0, fov: 90.0 },
+            Draw::World { from: [0.0, 0.0, 10.0], to: [0.0, 1.0, 10.0], width: 1.0, color: [1.0; 4] },
+        ];
+        let x = |live| match resolve(&scene, (1000.0, 800.0), live)[..] {
+            [Draw::Line { from, .. }] => Some(from.0),
+            _ => None,
+        };
+        assert!((x(None).unwrap() - 500.0).abs() < 0.01);
+        // Etwas gedreht: Die Linie wandert zur Seite.
+        assert!((x(Some(([0.0, 0.0, 0.5], 10.0, 0.0))).unwrap() - 500.0).abs() > 20.0);
+        // Weit weg: gehört nicht zur eigenen Figur, die Kamera des Clients gilt.
+        assert!((x(Some(([50.0, 0.0, 0.0], 10.0, 0.0))).unwrap() - 500.0).abs() < 0.01);
     }
 
     #[test]

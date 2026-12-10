@@ -140,6 +140,8 @@ impl Painter {
                         let p = |p: &(f32, f32)| windows_numerics::Vector2 { X: p.0, Y: p.1 };
                         self.ctx.DrawLine(p(from), p(to), &self.brush, *width, None);
                     }
+                    // Werden vorher in Linien umgerechnet (`hud::world::resolve`).
+                    Draw::World { .. } | Draw::Camera { .. } => {}
                     Draw::Game { x, y, unit, color: c, text } => {
                         let Some(f) = &self.game_font else { continue };
                         self.brush.SetColor(&color(*c));

@@ -2,6 +2,7 @@
 //! Verändert keinen Spielcode: Windows ruft uns beim Empfang einer eigenen Fensternachricht auf. Dazu der Anker
 //! (`anchor`), der dem Client die Wurzel für alle übrigen Daten liefert.
 mod anchor;
+mod join;
 
 use mett_plugin::chat::{Action, Order, answer};
 use mett_plugin::{API, Host, Info};
@@ -26,6 +27,8 @@ static MESSAGE: AtomicU32 = AtomicU32::new(0);
 /// Immer nur ein Auftrag.
 static BUSY: Mutex<()> = Mutex::new(());
 static SLOT: Mutex<Slot> = Mutex::new(Slot::Empty);
+/// Beitritt zu einem Server; wie `SLOT`, aber eigener Platz.
+static JOINING: Mutex<Option<Result<join::Join, u32>>> = Mutex::new(None);
 
 enum Slot {
     Empty,
@@ -40,7 +43,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Zeichenkette im Aufbau von MSVC. Kurze Texte liegen darin, längere an der Adresse in den ersten acht Byte.
 #[repr(C)]
-struct StdString {
+pub(crate) struct StdString {
     data: [u8; 16],
     len: u64,
     cap: u64,
@@ -48,7 +51,7 @@ struct StdString {
 
 impl StdString {
     /// Gilt nur, solange `text` lebt. `text` endet mit einer Null.
-    fn new(text: &[u8]) -> Self {
+    pub(crate) fn new(text: &[u8]) -> Self {
         let len = text.len() - 1;
         let mut data = [0; 16];
         if len < 16 {
@@ -62,7 +65,7 @@ impl StdString {
 }
 
 /// Liest ein Wort, wenn der Speicher lesbar ist.
-fn word(at: u64) -> Option<u64> {
+pub(crate) fn word(at: u64) -> Option<u64> {
     if at < 0x10000 || !at.is_multiple_of(8) {
         return None;
     }
@@ -103,7 +106,7 @@ fn image_word(at: u64) -> Option<u64> {
 }
 
 /// Beginnt genau hier eine Funktion des Spiels?
-fn is_function(f: u64) -> bool {
+pub(crate) fn is_function(f: u64) -> bool {
     let (base, size) = (IMAGE[0].load(SeqCst), IMAGE[1].load(SeqCst));
     if f < base || f >= base + size {
         return false;
@@ -182,7 +185,7 @@ unsafe extern "system" fn on_message(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
         if code >= 0 {
             let m = &*(lp.0 as *const CWPSTRUCT);
             if m.message == MESSAGE.load(SeqCst) && m.message != 0 && m.hwnd.0 as isize == WINDOW.load(SeqCst) {
-                let _ = catch_unwind(run);
+                let _ = catch_unwind(if m.wParam.0 == JOIN_MESSAGE { run_join } else { run });
             }
         }
         CallNextHookEx(None, code, wp, lp)
@@ -230,6 +233,53 @@ pub unsafe extern "system" fn mett_chat_order(text: *const u16) -> u32 {
     .unwrap_or(answer::UNKNOWN)
 }
 
+/// Kennung im `wParam` der eigenen Nachricht: Beitritt statt Senden.
+const JOIN_MESSAGE: usize = 1;
+
+/// Im Hauptthread: den wartenden Beitritt ausführen. Das Objekt des Menüs kommt aus den Fangstellen.
+fn run_join() {
+    let mut slot = lock(&JOINING);
+    let Some(Ok(j)) = slot.take() else { return };
+    let main = unsafe { GetCurrentThreadId() } == THREAD.load(SeqCst);
+    let seen = anchor::METT_CATCH.iter().map(|a| a.load(SeqCst)).find(|o| word(*o) == Some(j.table)).unwrap_or(0);
+    *slot = Some(Err(if main { join::run(&j, seen) } else { join::answer::NOT_REACHED }));
+}
+
+/// Einem eigenen Server beitreten (Auftrag als Text, siehe `join::Join`). Eigener Thread, nie der des Spiels.
+///
+/// # Safety
+/// `text` zeigt auf nullterminierten UTF-16-Text.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn mett_chat_join(text: *const u16) -> u32 {
+    catch_unwind(|| {
+        if text.is_null() {
+            return join::answer::BAD;
+        }
+        let text = unsafe { PCWSTR(text).to_string() }.unwrap_or_default();
+        let Some(j) = join::Join::decode(&text) else { return join::answer::BAD };
+        let Ok(_busy) = BUSY.try_lock() else { return join::answer::NOT_REACHED };
+        *lock(&JOINING) = Some(Ok(j));
+        let window = HWND(WINDOW.load(SeqCst) as *mut _);
+        unsafe {
+            SendMessageTimeoutW(
+                window,
+                MESSAGE.load(SeqCst),
+                WPARAM(JOIN_MESSAGE),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                3000,
+                None,
+            )
+        };
+        match lock(&JOINING).take() {
+            Some(Err(a)) => a,
+            // Nicht ausgeführt: zurückziehen, damit nichts verspätet beitritt.
+            _ => join::answer::NOT_REACHED,
+        }
+    })
+    .unwrap_or(join::answer::NOT_REACHED)
+}
+
 /// Anker legen: Tabellen als Hex, durch Leerzeichen getrennt; jede muss im Programm liegen. 1: wird gelegt.
 ///
 /// # Safety
@@ -249,6 +299,27 @@ pub unsafe extern "system" fn mett_chat_anchor(text: *const u16) -> u32 {
         // Das Legen kann dauern; der Client liest das Ergebnis aus `METT_ANCHOR_INFO`.
         std::thread::spawn(move || anchor::install(&tables, &is_code, &image_word));
         1
+    })
+    .unwrap_or(0)
+}
+
+/// Fangstellen in eine weitere Funktionstabelle (Adresse als Hex-Text); merkt je Eintrag das aufgerufene Objekt in
+/// `METT_CATCH`. Zahl der Einträge, 0 bei Fehler.
+///
+/// # Safety
+/// `text` ist null oder ein nullterminierter UTF-16-Text.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn mett_chat_catch(text: *const u16) -> u32 {
+    catch_unwind(|| {
+        if text.is_null() {
+            return 0;
+        }
+        let text = unsafe { PCWSTR(text).to_string() }.unwrap_or_default();
+        let (base, size) = (IMAGE[0].load(SeqCst), IMAGE[1].load(SeqCst));
+        let Some(table) = u64::from_str_radix(text.trim(), 16).ok().filter(|t| *t >= base && *t < base + size) else {
+            return 0;
+        };
+        anchor::catch_table(table, &is_code, &image_word)
     })
     .unwrap_or(0)
 }

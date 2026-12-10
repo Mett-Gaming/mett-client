@@ -154,6 +154,21 @@ pub enum Draw {
         color: Color,
         text: String,
     },
+    /// Strecke in der Welt. Erst das Plugin macht daraus eine Linie auf dem Bildschirm, mit der Kamera, die es beim
+    /// Zeichnen selbst liest; so hängt sie nicht hinterher. Ohne `Camera` davor wird sie nicht gezeichnet.
+    World {
+        from: [f32; 3],
+        to: [f32; 3],
+        width: f32,
+        color: Color,
+    },
+    /// Kamera, wie der Client sie zuletzt sah: Sichtfeld und Rückfall, wenn das Plugin die Kamera nicht lesen kann.
+    Camera {
+        eye: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+        fov: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
