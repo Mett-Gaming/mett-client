@@ -151,6 +151,11 @@ impl Screen {
         self.link(|l| l.set_camera(spots));
     }
 
+    /// Stellen für Hitboxen; `None` schaltet sie aus.
+    pub fn set_hitbox(&self, spots: Option<[u64; 8]>) {
+        self.link(|l| l.set_hitbox(spots));
+    }
+
     pub fn set_zoom_keys(&self, keys: [u8; 4]) {
         self.link(|l| l.set_zoom_keys(keys));
     }

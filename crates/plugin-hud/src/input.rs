@@ -352,6 +352,14 @@ fn handle(m: u32, wp: WPARAM, lp: LPARAM) -> bool {
                 crate::zoom::press(z);
                 return true;
             }
+            // F3-Kürzel wie in Java gehören Mett: Mit gehaltenem F3 erreichen B (Emote-Rad), G und Q (Wegwerfen) das
+            // Spiel nicht. Der Client sieht die Tasten trotzdem über seine Rohdaten.
+            let f3 = unsafe { GetKeyState(VK_F3.0 as i32) } < 0;
+            if f3 && matches!(VIRTUAL_KEY(vk as u16), VK_B | VK_G | VK_Q) && link(|l| l.alive()).unwrap_or(false) {
+                k.swallowed[vk] = true;
+                k.skip_char = true;
+                return true;
+            }
             // Auch mit gehaltener Strg-Taste (Sprinten). Alt-Kürzel kommen als andere Nachricht.
             if !repeat && let Some(command) = opens(vk as u8) {
                 k.swallowed[vk] = true;

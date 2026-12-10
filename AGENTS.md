@@ -19,5 +19,6 @@
   - Klarstellung des Nutzers (25.11.2026): Schrifttafeln (`font/glyph_XX`), die Minecraft zum Anzeigen schon ausgepackt im Arbeitsspeicher hat, dürfen im eigenen Chat gezeigt werden. Nur diese, nur im Arbeitsspeicher, nie auf der Platte, keine Weitergabe, keine Schlüssel, nichts entschlüsseln.
 - Keine Daten anderer Spieler: kein ESP, Radar, Reichweiten- oder Hitbox-Anzeige. Keine simulierten Eingaben.
   - Ausnahme des Nutzers (25.11.2026): Das Tab-Menü zeigt Namen und Gesichter (8 × 8 Pixel aus dem Skin) aus Minecrafts Spielerliste. Nur das, nur solange die Taste gehalten wird, nur im Arbeitsspeicher, nichts wird gespeichert.
+  - Ausnahme des Nutzers (10.12.2026): Hitboxen wie in Java (F3 + B): Kästen um Wesen und Gegenstände in der Nähe, mit Augenhöhe und Blickrichtung, gezeichnet mit Minecrafts Renderer und hinter Blöcken verdeckt. Nur während des Spielens, ein- und ausschaltbar. Keine Namen, keine Entfernungen, kein Radar, nichts durch Wände sichtbar oder hervorgehoben; nichts wird gespeichert.
 - Eingaben werden nur gezählt, nie gespeichert.
 - Vor einem Eintrag: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.

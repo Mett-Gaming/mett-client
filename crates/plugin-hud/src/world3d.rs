@@ -19,11 +19,17 @@ const COLOR: u64 = 0x30;
 const TESSELLATOR: u64 = 0xB0;
 /// Art „Linien“ für `Tessellator::begin`.
 const LINES: u8 = 4;
+/// Kamera des Bilds (gemessen mit 1.26.70, wie Latite, dort 8 Byte früher): `LevelRenderer` → Spielerteil → Position.
+/// Minecraft zeichnet relativ zu ihr; das Auge der Figur weicht davon ab (Wackeln beim Gehen, anderer Zeitpunkt).
+const LEVEL_PLAYER: u64 = 0x488;
+const CAMERA: u64 = 0x660;
+/// Weiter weg vom Auge ist es nicht die Kamera.
+const CAMERA_NEAR: f32 = 4.0;
 
 /// [gezeichnete Bilder, Haken gelegt, Material angelegt, ohne Auge, ohne Kontext, ohne Linien, Aufrufe,
-/// umgeleitet, fremder Tessellator].
+/// umgeleitet, fremder Tessellator, zuletzt gesehener `LevelRenderer` (nur zum Messen)].
 #[unsafe(no_mangle)]
-pub static METT_WORLD3D: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+pub static METT_WORLD3D: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 /// Stellen: Tabellenplatz, Abschicken, begin, vertex, Material, Gruppe, Kennung, Zeichnen der Welt, verschiebbare Bytes.
 static SPOTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
@@ -54,6 +60,26 @@ pub fn active() -> bool {
 /// Linien für die nächsten Bilder.
 pub fn set_lines(lines: Vec<Line>) {
     *lock(&LINES_NOW) = lines;
+}
+
+/// Stellen der Bausteinspeicher für Hitboxen; `None`: aus.
+static HITBOX: Mutex<Option<hud::hitbox::Spots>> = Mutex::new(None);
+
+pub fn set_hitbox(spots: Option<[u64; 8]>) {
+    *lock(&HITBOX) = spots.and_then(hud::hitbox::Spots::from_words);
+}
+
+/// Hitboxen dieses Bilds, frisch aus den Speichern des Spiels. Gelesen über `ReadProcessMemory` auf den eigenen
+/// Prozess: Ist etwas inzwischen frei, schlägt das nur fehl, statt abzustürzen.
+fn hitboxes(eye: [f32; 3]) -> Vec<Line> {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let Some(s) = *lock(&HITBOX) else { return vec![] };
+    let read = |at: u64, out: &mut [u8]| unsafe {
+        at >= 0x10000
+            && ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), out.len(), None).is_ok()
+    };
+    hud::hitbox::all(&read, &s, eye)
 }
 
 /// Text im Aufbau von MSVC.
@@ -260,11 +286,33 @@ unsafe extern "system" fn render_level(this: u64, ctx: u64, frame: u64) {
 
 /// `LevelRenderer::renderLevel` (umgeleitet): Original über die Rücksprungstelle, danach unsere Linien.
 unsafe extern "system" fn level(this: u64, ctx: u64, frame: u64) -> u64 {
+    METT_WORLD3D[9].store(this, SeqCst);
     let t = TRAMPOLINE.load(SeqCst);
     let r =
         unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(u64, u64, u64) -> u64>(t)(this, ctx, frame) };
-    let _ = std::panic::catch_unwind(|| draw(ctx));
+    let _ = std::panic::catch_unwind(|| draw(ctx, camera(this)));
     r
+}
+
+/// Kamera dieses Bilds aus dem `LevelRenderer`; sicher gelesen, sonst keine.
+fn camera(level: u64) -> Option<[f32; 3]> {
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let read = |at: u64, out: &mut [u8]| unsafe {
+        at >= 0x10000
+            && ReadProcessMemory(GetCurrentProcess(), at as *const _, out.as_mut_ptr().cast(), out.len(), None).is_ok()
+    };
+    let mut w = [0u8; 8];
+    if !read(level.checked_add(LEVEL_PLAYER)?, &mut w) {
+        return None;
+    }
+    let mut v = [0u8; 12];
+    if !read(u64::from_le_bytes(w).checked_add(CAMERA)?, &mut v) {
+        return None;
+    }
+    let f = |i: usize| f32::from_le_bytes([v[i], v[i + 1], v[i + 2], v[i + 3]]);
+    let c = [f(0), f(4), f(8)];
+    c.iter().all(|x| x.is_finite() && x.abs() < 3.0e7).then_some(c)
 }
 
 /// Material einmal anlegen; 0: verdeckt, 1: ohne Verdeckung.
@@ -288,17 +336,21 @@ fn material(which: usize) -> Option<*const Material> {
     m.as_ref().map(|b| &**b as *const Material)
 }
 
-fn draw(ctx: u64) {
+fn draw(ctx: u64, camera: Option<[f32; 3]>) {
     METT_WORLD3D[6].fetch_add(1, SeqCst);
-    let lines = lock(&LINES_NOW).clone();
-    if lines.is_empty() {
-        METT_WORLD3D[5].fetch_add(1, SeqCst);
-        return;
-    }
     let Some(eye) = *lock(&EYE) else {
         METT_WORLD3D[3].fetch_add(1, SeqCst);
         return;
     };
+    // Relativ zur Kamera des Spiels, wenn sie nah am Auge liegt; sonst zum Auge.
+    let near = |c: &[f32; 3]| (0..3).all(|i| (c[i] - eye[i]).abs() < CAMERA_NEAR);
+    let origin = camera.filter(near).unwrap_or(eye);
+    let mut lines = lock(&LINES_NOW).clone();
+    lines.extend(hitboxes(eye));
+    if lines.is_empty() {
+        METT_WORLD3D[5].fetch_add(1, SeqCst);
+        return;
+    }
     let (Some(color), Some(tess)) = (word(ctx + COLOR), word(ctx + TESSELLATOR)) else {
         METT_WORLD3D[4].fetch_add(1, SeqCst);
         return;
@@ -316,7 +368,7 @@ fn draw(ctx: u64) {
             groups.push((l.2, l.3));
         }
     }
-    let rel = |p: [f32; 3]| [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+    let rel = |p: [f32; 3]| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     for (c, depth) in groups {
         let Some(mat) = material(if depth { 0 } else { 1 }) else { continue };
         let these: Vec<&Line> = lines.iter().filter(|l| l.2 == c && l.3 == depth).collect();

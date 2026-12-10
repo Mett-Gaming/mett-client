@@ -275,7 +275,7 @@ impl App {
         let debug = self.module(Kind::Debug) && self.debug_on;
         self.shown
             && self.editor.is_none()
-            && (debug || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders))
+            && (debug || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders) || self.module(Kind::Hitboxes))
     }
 
     fn body(&self) -> Option<Body> {
@@ -284,7 +284,10 @@ impl App {
 
     /// Module, die die eigene Position brauchen.
     fn needs_place(&self) -> bool {
-        self.module(Kind::Debug) || self.module(Kind::Waypoints) || self.module(Kind::ChunkBorders)
+        self.module(Kind::Debug)
+            || self.module(Kind::Waypoints)
+            || self.module(Kind::ChunkBorders)
+            || self.module(Kind::Hitboxes)
     }
 
     /// Eigene Welt? Sagt es die Figur nicht, dann die Server-Erkennung: Hat sie gesucht und keinen Server gefunden, ist
@@ -474,8 +477,15 @@ impl App {
                 let now = Some(Instant::now());
                 let debug = |text: &str| sources::Line { text: format!("§e§l[Debug]:§r {}", t(text)), at: now };
                 self.notes.push(debug("Tastenkürzel:"));
-                let keys = ["F3 + G = Chunk-Grenzen zeigen", "F3 + Q = Diese Liste zeigen"];
+                let keys = ["F3 + B = Hitboxen zeigen", "F3 + G = Chunk-Grenzen zeigen", "F3 + Q = Diese Liste zeigen"];
                 self.notes.extend(keys.map(|k| sources::Line { text: t(k).to_string(), at: now }));
+            }
+            VK_B if down && self.f3.is_some() => {
+                self.f3 = Some(true);
+                if let Some(m) = self.config.profile_mut().modules.get_mut(&Kind::Hitboxes) {
+                    m.enabled = !m.enabled;
+                }
+                self.save();
             }
             VK_G if down && self.f3.is_some() => {
                 self.f3 = Some(true);
@@ -505,10 +515,19 @@ impl App {
 
     /// Chunk-Grenzen, Wegpunkte und F3-Menü.
     fn world(&mut self, screen: (f32, f32), dpi: f32, data: &sources::Snapshot, out: &mut Vec<Draw>) {
+        let off = |s: &Option<crate::screen::Screen>| {
+            if let Some(s) = s {
+                s.set_hitbox(None);
+            }
+        };
         if self.editor.is_some() || (self.in_menu && self.chat_open.is_none()) {
+            off(&self.screen);
             return;
         }
-        let Some(b) = self.body() else { return };
+        let Some(b) = self.body() else {
+            off(&self.screen);
+            return;
+        };
         self.drawn_body = Some(b);
         let fov = self.fov();
         let eye = self.allowed_eye(&b);
@@ -520,6 +539,8 @@ impl App {
         }
         if let Some(s) = &self.screen {
             s.set_camera(b.spots.filter(|_| cam.is_some()));
+            // Hitboxen liest und zeichnet das Plugin selbst, je Bild mit Minecrafts Renderer.
+            s.set_hitbox(b.hitbox.filter(|_| cam.is_some() && self.module(Kind::Hitboxes)));
         }
         if let (Some(c), Some(world)) = (cam.as_ref().filter(|_| self.module(Kind::Waypoints)), self.world_key(&b)) {
             let dim = b.dimension.unwrap_or(0);
@@ -1329,7 +1350,8 @@ impl App {
                 | Kind::Debug
                 | Kind::Waypoints
                 | Kind::ChunkBorders
-                | Kind::Pinned => {
+                | Kind::Pinned
+                | Kind::Hitboxes => {
                     continue;
                 }
             };

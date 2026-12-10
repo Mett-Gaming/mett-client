@@ -324,6 +324,13 @@ pub struct Store {
     info: u64,
 }
 
+impl Store {
+    /// Stelle des Speichers im Spiel; gilt für den laufenden Prozess.
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+}
+
 /// Beschreibung eines weiteren Bausteins über seinen Namen. Genau eine, mit passender Kennung.
 pub fn info_of(base: u64, image: &[u8], name: &str) -> Option<u64> {
     let full = [PREFIX.as_bytes(), name.as_bytes(), b"]\0"].concat();
@@ -480,6 +487,11 @@ impl Own {
             }
         }
         (all.len() > 1).then_some(all)
+    }
+
+    /// Aufbau eines Speichers für Leser im Spiel: Abstand der Liste der Wesen und der Seiten der Werte.
+    pub fn layout(&self) -> (u64, u64) {
+        (self.list, self.pages)
     }
 
     /// Alle Speicher, die so aussehen. Für die Entwicklung offen.

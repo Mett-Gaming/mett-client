@@ -4,6 +4,7 @@ use gamemem::{Reader, rotation};
 
 fn main() {
     let pid = gamemem::find_processes("Minecraft.Windows.exe").expect("Prozesse")[0];
+    gamemem::roots::for_tools();
     let r = Reader::open_for_scan(pid).expect("Lesen");
     let (base, image) = gamemem::image(pid).expect("Abbild");
     let t = rotation::types(base, &image).expect("Namen");

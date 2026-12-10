@@ -134,6 +134,7 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         }
         let eye = link(|l| l.camera()).flatten().and_then(|(t, e)| camera_now(t, e)).map(|c| c.0);
         world3d::set_eye(eye);
+        world3d::set_hitbox(link(|l| l.hitbox()).flatten());
     }
     input::tick();
     // Der Client schickt oft dasselbe; neu gezeichnet wird nur, was sich ändert.

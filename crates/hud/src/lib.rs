@@ -13,6 +13,7 @@ pub mod editor;
 pub mod game_icons;
 pub mod gear;
 pub mod hints;
+pub mod hitbox;
 pub mod icons;
 pub mod java_chat;
 pub mod lang;
@@ -234,6 +235,7 @@ pub enum Kind {
     ChunkBorders,
     Warnings,
     Pinned,
+    Hitboxes,
 }
 
 /// Übliche Größe eines Textfelds; alle sind gleich hoch.
@@ -244,7 +246,7 @@ const TEXT_HEIGHT: f32 = 24.0;
 const TEXT_SCALE: f32 = 1.25;
 
 impl Kind {
-    pub const ALL: [Kind; 26] = [
+    pub const ALL: [Kind; 27] = [
         Kind::Keystrokes,
         Kind::Cps,
         Kind::Clock,
@@ -271,6 +273,7 @@ impl Kind {
         Kind::ChunkBorders,
         Kind::Warnings,
         Kind::Pinned,
+        Kind::Hitboxes,
     ];
 
     pub fn name(self) -> &'static str {
@@ -301,6 +304,7 @@ impl Kind {
             Kind::ChunkBorders => "Chunk-Grenzen",
             Kind::Warnings => "Warnungen",
             Kind::Pinned => "Angepinnte Server",
+            Kind::Hitboxes => "Hitboxen",
         }
     }
 
@@ -317,6 +321,7 @@ impl Kind {
                 | Kind::Waypoints
                 | Kind::ChunkBorders
                 | Kind::Pinned
+                | Kind::Hitboxes
         )
     }
 

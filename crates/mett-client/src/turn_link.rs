@@ -24,6 +24,13 @@ const EFFECTS: &str = "MobEffectsComponent";
 /// Gemessen mit 1.26.70; passt die Form nicht, gibt es diese Wurzel nicht.
 const ATTRIBUTES: &str = "AttributesComponent";
 const ATTRIBUTES_SIZE: usize = 0x50;
+/// Für Hitboxen (Ausnahme des Nutzers, 10.12.2026): echte Kästen, Spielposition, Blick und die eigene Figur.
+const AABB: &str = "AABBShapeComponent";
+const STATE: &str = "StateVectorComponent";
+const ROTATION: &str = "ActorRotationComponent";
+const HEAD: &str = "ActorHeadRotationComponent";
+const LOCAL: &str = "LocalPlayerComponent";
+const NAMES: [&str; 11] = [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS, ATTRIBUTES, AABB, STATE, ROTATION, HEAD, LOCAL];
 const ATTRIBUTE_LIST: usize = 0x18;
 const ATTRIBUTE_ENTRY: u64 = 0x88;
 
@@ -45,6 +52,8 @@ pub struct Body {
     pub local: Option<bool>,
     /// Stellen von Blickrichtung und Auge im Spiel, für das HUD-Plugin. Gelten nur kurz.
     pub spots: Option<(u64, u64)>,
+    /// Stellen für Hitboxen (`hud::hitbox::Spots` als Wörter), solange die Figur gefunden ist.
+    pub hitbox: Option<[u64; 8]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +129,8 @@ struct Stores {
     effects: Option<Store>,
     attributes: Option<Store>,
     local: Option<bool>,
+    /// Kasten, Spielposition, Drehung, Kopf, eigene Figur.
+    hitbox: [Option<Store>; 5],
 }
 
 struct Worker {
@@ -129,7 +140,7 @@ struct Worker {
     types: Option<Types>,
     own: Option<Own>,
     /// Beschreibungen der weiteren Bausteine; je Spielstart.
-    infos: Option<[Option<u64>; 6]>,
+    infos: Option<[Option<u64>; 11]>,
     stores: Option<Stores>,
     next: Instant,
     wait: Duration,
@@ -208,9 +219,7 @@ impl Worker {
                 && let Ok((base, image)) = gamemem::image(pid)
             {
                 self.types = rotation::types(base, &image);
-                self.infos = Some(
-                    [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS, ATTRIBUTES].map(|n| rotation::info_of(base, &image, n)),
-                );
+                self.infos = Some(NAMES.map(|n| rotation::info_of(base, &image, n)));
                 if self.types.is_none() {
                     // Die Namen ändern sich im laufenden Spiel nicht mehr.
                     (self.next, self.wait) = (Instant::now() + SLOWEST, SLOWEST);
@@ -272,13 +281,20 @@ impl Worker {
         gamemem::attributes::set_list(r.pid(), list);
         let roots: Vec<u64> = [pointer(s.actor), pointer(s.effects), list].into_iter().flatten().collect();
         gamemem::roots::set_group(r.pid(), "figur", roots);
-        Body { yaw, pitch, eye, speed, dimension, dead, local: s.local, spots }
+        // Hitboxen: alle Speicher gefunden, dazu ihr Aufbau; das Plugin liest sie je Bild selbst.
+        let hitbox = match (s.position, s.hitbox) {
+            (Some(p), [Some(a), Some(st), Some(rot), Some(h), Some(l)]) => {
+                let (list, pages) = o.layout();
+                Some([a.at(), p.at(), st.at(), rot.at(), h.at(), l.at(), list, pages])
+            }
+            _ => None,
+        };
+        Body { yaw, pitch, eye, speed, dimension, dead, local: s.local, spots, hitbox }
     }
 }
 
-fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 6]) -> Stores {
-    let names = [POSITION, DIMENSION, DEAD, ACTOR, EFFECTS, ATTRIBUTES];
-    let wanted: Vec<(&str, u64)> = names.iter().zip(infos).filter_map(|(n, i)| Some((*n, i?))).collect();
+fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 11]) -> Stores {
+    let wanted: Vec<(&str, u64)> = NAMES.iter().zip(infos).filter_map(|(n, i)| Some((*n, i?))).collect();
     let (found, local) = o.stores(r, &wanted);
     let get = |name: &str| wanted.iter().position(|w| w.0 == name).and_then(|k| found[k]);
     // Ohne Position sagt die Zahl der Verzeichnisse nichts.
@@ -291,6 +307,7 @@ fn find_stores(r: &Reader, o: &Own, infos: [Option<u64>; 6]) -> Stores {
         effects: get(EFFECTS),
         attributes: get(ATTRIBUTES),
         local,
+        hitbox: [get(AABB), get(STATE), get(ROTATION), get(HEAD), get(LOCAL)],
     }
 }
 

@@ -69,6 +69,7 @@ fn about(k: Kind) -> (Icon, &'static str) {
         Kind::ChunkBorders => (Icon::Move, "Grenzen des Chunks, in dem du stehst. F3+G schaltet um."),
         Kind::Warnings => (Icon::Helmet, "Warnt bei fast kaputter Rüstung und zählt Totems."),
         Kind::Pinned => (Icon::Friends, "Bis zu zwei Server direkt im Hauptmenü unter „Spielen“."),
+        Kind::Hitboxes => (Icon::Move, "Echte Hitboxen der Wesen wie in Java. F3+B schaltet um."),
     }
 }
 
