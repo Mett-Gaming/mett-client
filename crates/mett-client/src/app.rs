@@ -468,6 +468,15 @@ impl App {
                     self.debug_on = !self.debug_on;
                 }
             }
+            // Wie in Java: die Tastenkürzel im Chat, hier nur die, die Mett kann.
+            VK_Q if down && self.f3.is_some() => {
+                self.f3 = Some(true);
+                let now = Some(Instant::now());
+                let debug = |text: &str| sources::Line { text: format!("§e§l[Debug]:§r {}", t(text)), at: now };
+                self.notes.push(debug("Tastenkürzel:"));
+                let keys = ["F3 + G = Chunk-Grenzen zeigen", "F3 + Q = Diese Liste zeigen"];
+                self.notes.extend(keys.map(|k| sources::Line { text: t(k).to_string(), at: now }));
+            }
             VK_G if down && self.f3.is_some() => {
                 self.f3 = Some(true);
                 if let Some(m) = self.config.profile_mut().modules.get_mut(&Kind::ChunkBorders) {
