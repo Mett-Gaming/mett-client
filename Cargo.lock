@@ -22,7 +22,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "compat"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "iced-x86",
  "serde",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "hud",
  "serde",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "gamemem"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "compat",
  "windows",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "hud"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "png",
  "serde",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "hudlink"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "windows",
 ]
@@ -120,7 +120,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mett-client"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "compat",
  "config",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "mett-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "mett-inject"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "gamemem",
  "mett-plugin",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "mett-plugin"
-version = "0.7.0"
+version = "0.7.1"
 
 [[package]]
 name = "miniz_oxide"
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-chat"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-chatui"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-debug"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-hud"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "hud",
  "hudlink",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-inputdiag"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -223,14 +223,14 @@ dependencies = [
 
 [[package]]
 name = "plugin-probe"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
 ]
 
 [[package]]
 name = "plugin-uiprobe"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "mett-plugin",
  "windows",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-zoom"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "hud",
  "mett-plugin",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "hud",
  "windows",
@@ -336,7 +336,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "sources"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "gamemem",
  "hud",
