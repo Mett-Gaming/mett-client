@@ -345,6 +345,7 @@ impl Painter {
             hud::SHEET_ICONS => hud::icons::atlas()?,
             hud::SHEET_GAME => &hud::game_icons::get()?.atlas,
             hud::SHEET_WARN => hud::armor_hud::warn()?,
+            hud::SHEET_XP => hud::loading::atlas()?,
             _ => return None,
         };
         let mut px = a.rgba.clone();

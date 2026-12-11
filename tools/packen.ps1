@@ -20,6 +20,7 @@ Copy-Item 'assets\fonts\Archivo-OFL.txt' "$paket\Lizenzen\Archivo-OFL.txt"
 Copy-Item 'assets\appleskin\LICENSE.txt' "$paket\Lizenzen\AppleSkin-Unlicense.txt"
 Copy-Item 'assets\armor-hud\LICENSE.txt' "$paket\Lizenzen\Armor-HUD-MIT.txt"
 Copy-Item 'assets\game-icons\LIZENZ.txt' "$paket\Lizenzen\game-icons.txt"
+Copy-Item 'assets\minecraft\HERKUNFT.txt' "$paket\Lizenzen\Minecraft-XP-Leiste.txt"
 Copy-Item 'packaging\Rust-Bibliotheken.txt' "$paket\Lizenzen\Rust-Bibliotheken.txt"
 $zip = "dist\MettClient-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip }

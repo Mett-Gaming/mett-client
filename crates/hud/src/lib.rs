@@ -17,6 +17,7 @@ pub mod hitbox;
 pub mod icons;
 pub mod java_chat;
 pub mod lang;
+pub mod loading;
 pub mod symbols;
 pub mod tab_list;
 pub mod ui;
@@ -192,6 +193,8 @@ pub const SHEET_WARN: u8 = 3;
 /// Vorschaubilder der Screenshots; ihre Tafel liegt auf einer Seite, die es als Zeichen nicht gibt (Ersatzzeichen).
 pub const SHEET_PHOTO: u8 = 4;
 pub const PHOTO_PAGE: u8 = 0xD8;
+/// XP-Leiste aus Minecraft Java: oben leer, unten voll (in Graustufen, zum Einfärben).
+pub const SHEET_XP: u8 = 5;
 
 /// Design-Tokens des Mett Launchers.
 pub mod theme {

@@ -39,13 +39,16 @@ impl Plugins {
         *loaded = Some(pid);
         mett_inject::start(pid, &core, &[name]).map_err(|e| {
             *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((name.into(), e.code().0 as u32));
+            crate::log::line(format!("Plugin {name}: ließ sich nicht laden (0x{:08X})", e.code().0 as u32));
             "Plugin ließ sich nicht laden"
         })?;
-        match mett_inject::status(pid).ok().and_then(|s| s.into_iter().find(|p| p.0 == name)) {
+        let r = match mett_inject::status(pid).ok().and_then(|s| s.into_iter().find(|p| p.0 == name)) {
             Some((_, mett_plugin::state::LOADED)) => Ok(()),
             Some((_, s)) => Err(mett_plugin::state::text(s)),
             None => Err("Plugin nicht gestartet"),
-        }
+        };
+        crate::log::line(format!("Plugin {name}: {}", r.err().unwrap_or("geladen")));
+        r
     }
 
     /// Plugins und Kern verlassen das Spiel. Ist es schon zu, gibt es nichts zu tun.

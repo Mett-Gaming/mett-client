@@ -14,6 +14,7 @@ mod editor;
 mod focus;
 mod game;
 mod gear_link;
+mod log;
 mod marker;
 mod menu;
 mod named;

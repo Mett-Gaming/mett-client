@@ -42,6 +42,22 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Sichtfeld im Bild gegenüber dem Wert in Minecrafts Einstellungen.
 const FOV_SCALE: f32 = 1.1;
+/// Ladezustand: so lange höchstens, so lange voll stehen lassen, Fehler so lange zeigen, so lange ausblenden.
+const LOADING_MOST: Duration = Duration::from_secs(60);
+const LOADING_LEAST: Duration = Duration::from_secs(3);
+const LOADING_HOLD: f32 = 1.5;
+const LOADING_FAILED: f32 = 8.0;
+const LOADING_FADE: f32 = 0.6;
+
+/// Laden nach dem Betreten einer Welt.
+struct Loading {
+    start: Instant,
+    finished: Option<Instant>,
+    /// Gezeigter Anteil.
+    shown: f32,
+    /// Was beim Abschluss fehlgeschlagen war.
+    failed: Vec<String>,
+}
 
 /// So oft wird im Hauptmenü nach dem Platz der angepinnten Server gesehen.
 const PIN_LOOK: Duration = Duration::from_millis(500);
@@ -108,6 +124,12 @@ pub struct App {
     dev_play: bool,
     /// Stand jedes Moduls, wie ihn das Menü zeigt.
     states: [(&'static str, &'static str); 14],
+    /// Ladezustand nach dem Betreten einer Welt: XP-Leiste als Balken.
+    loading: Option<Loading>,
+    /// In dieser Welt wurde schon geladen; zurück auf `false`, wenn die Figur verschwindet.
+    world_seen: bool,
+    /// Die eigene Figur war in dieser Welt schon bekannt.
+    body_seen: bool,
     /// Zuletzt war die eigene Figur bekannt, und wann sie verschwand.
 
     /// Auf diesem angepinnten Server wurde gedrückt.
@@ -195,6 +217,9 @@ impl App {
             waypoint_held: false,
             dev_play: false,
             states: [("", ""); 14],
+            loading: None,
+            world_seen: false,
+            body_seen: false,
 
             fov: None,
             shots: Shots::default(),
@@ -265,7 +290,9 @@ impl App {
     pub fn smooth(&mut self) {
         let now = self.turn.as_ref().filter(|_| self.shown && self.editor.is_none()).and_then(TurnLink::degrees);
         let body = self.world_view().then(|| self.body()).flatten();
-        if (now.is_some() && now != self.drawn) || (body.is_some() && body != self.drawn_body) {
+        // Ladebalken zieht nach und blendet aus: solange er da ist, jedes Mal neu.
+        let loading = self.loading.is_some() && self.shown;
+        if loading || (now.is_some() && now != self.drawn) || (body.is_some() && body != self.drawn_body) {
             self.paint();
         }
     }
@@ -720,7 +747,8 @@ impl App {
         let gear = self.watcher.pid().filter(|_| items || effects);
         let bar = self.module(Kind::Armor) && self.config.profile().armor.sticky;
         if let Some(g) = &mut self.gear {
-            g.want(gear.map(|pid| gear_link::Want { pid, playing, items, effects, bar }));
+            let body = self.turn.as_ref().is_some_and(|t| t.body().is_some());
+            g.want(gear.map(|pid| gear_link::Want { pid, playing, items, effects, bar, body }));
         }
         let gear = self.gear.as_ref().map_or(["nur beim Start über den Mett Launcher"; 2], GearLink::states);
         let history = match (&self.link, self.config.chat_input) {
@@ -787,6 +815,7 @@ impl App {
             e.history_state = history;
             e.panel_state = panel;
         }
+        let before = self.states;
         self.states = [
             ("Chat-Eingabe", state),
             ("Chat-Anzeige", panel),
@@ -806,7 +835,102 @@ impl App {
                 self.link.as_ref().map_or("nur beim Start über den Mett Launcher", ChatLink::join_state),
             ),
         ];
+        for (old, new) in before.iter().zip(self.states.iter()) {
+            if !old.0.is_empty() && old.1 != new.1 {
+                crate::log::line(format!("{}: {} → {}", new.0, old.1, new.1));
+            }
+        }
+        self.track_loading();
         self.sync();
+    }
+
+    /// Zustände, die beim Betreten einer Welt etwas zu laden haben. Angepinnte Server gehören zum Hauptmenü.
+    fn loading_states(&self) -> Vec<(&'static str, &'static str)> {
+        self.states.iter().copied().filter(|s| s.0 != "Angepinnte Server" && !s.0.is_empty()).collect()
+    }
+
+    /// Welt betreten: Laden beginnt. Fertig, wenn nichts mehr lädt, spätestens nach einer Minute.
+    fn track_loading(&mut self) {
+        // Verlassen erst, wenn die Figur schon bekannt war und wieder verschwindet; vorher wird sie noch gesucht.
+        if self.body().is_some() {
+            self.body_seen = true;
+        } else if self.body_seen {
+            self.body_seen = false;
+            self.world_seen = false;
+            self.loading = None;
+            crate::log::line("Welt verlassen");
+        }
+        if self.playing() && !self.world_seen {
+            self.world_seen = true;
+            crate::log::line("Welt betreten");
+            self.loading = Some(Loading { start: Instant::now(), finished: None, shown: 0.0, failed: vec![] });
+        }
+        let states = self.loading_states();
+        let Some(l) = self.loading.as_mut().filter(|l| l.finished.is_none()) else { return };
+        let p = hud::loading::progress(&states);
+        // Gleich nach dem Betreten haben viele Funktionen noch gar nicht angefangen.
+        let started = l.start.elapsed() >= LOADING_LEAST;
+        if started && p.finished() || l.start.elapsed() >= LOADING_MOST {
+            l.finished = Some(Instant::now());
+            let late = states.iter().filter(|s| hud::loading::class(s.1) == hud::loading::Class::Loading);
+            l.failed = p
+                .failed
+                .iter()
+                .map(|(n, s)| format!("{}: {}", t(n), t(s)))
+                .chain(late.map(|s| format!("{}: {}", t(s.0), t("dauert zu lange"))))
+                .collect();
+            crate::log::line(format!(
+                "Laden fertig nach {:.1} s: {} von {} bereit, {} fehlgeschlagen",
+                l.start.elapsed().as_secs_f32(),
+                p.done - p.failed.len(),
+                p.total,
+                l.failed.len()
+            ));
+        }
+    }
+
+    /// XP-Leiste als Ladebalken, Status über den Herzen, Fehler über dem Hunger.
+    fn loading_draw(&mut self, screen: (f32, f32), bar: Option<hud::Rect>, out: &mut Vec<Draw>) {
+        if self.editor.is_some() || self.in_menu && self.chat_open.is_none() {
+            return;
+        }
+        let states = self.loading_states();
+        let style = self.config.profile().design.style;
+        let Some(l) = self.loading.as_mut() else { return };
+        let p = hud::loading::progress(&states);
+        let target = if l.finished.is_some() { 1.0 } else { p.fraction() };
+        // Wie Minecrafts XP-Leiste: sofort auf dem echten Stand.
+        l.shown = target;
+        let since = l.finished.map_or(0.0, |f| f.elapsed().as_secs_f32());
+        let bar_alpha = (1.0 - (since - LOADING_HOLD) / LOADING_FADE).clamp(0.0, 1.0);
+        let fail_alpha = (1.0 - (since - LOADING_FAILED) / LOADING_FADE).clamp(0.0, 1.0);
+        if bar_alpha <= 0.0 && (fail_alpha <= 0.0 || l.failed.is_empty()) {
+            self.loading = None;
+            return;
+        }
+        let unit = java_chat::unit(screen);
+        let standard = hud::Rect {
+            x: (screen.0 - 182.0 * unit) / 2.0,
+            y: screen.1 - 24.0 * unit,
+            w: 182.0 * unit,
+            h: 22.0 * unit,
+        };
+        let bar = bar.unwrap_or(standard);
+        let status = match (&l.finished, &p.current) {
+            (Some(_), _) => format!("{} {}/{}", t("Mett bereit"), p.done - p.failed.len(), p.total),
+            (None, Some(c)) => format!("{} {} ({}/{})", t("Lädt"), t(c), p.done, p.total),
+            (None, None) => format!("{} {}/{}", t("Lädt"), p.done, p.total),
+        };
+        let colors = hud::loading::Colors { fill: style.accent, back: style.background, text: style.text };
+        // Rot erst am Ende: Vieles, was unterwegs nicht klappt, klappt ein paar Sekunden später.
+        let failed: Vec<String> = if l.finished.is_some() { l.failed.clone() } else { vec![] };
+        let none = hud::symbols::Symbols::default();
+        let font = self.font.as_ref();
+        let advance = |c: char| font.map_or(6.0, |f| f.advance(c, &none));
+        hud::loading::draw(bar, l.shown, bar_alpha, &status, colors, &advance, out);
+        // Fehler eine Zeile über dem Status; ist der Balken schon weg, rücken sie direkt über den Hunger.
+        let above = (bar_alpha > 0.0) as usize;
+        hud::loading::draw_failed(bar, &failed, above, fail_alpha, &advance, out);
     }
 
     /// Wohin mit Minecrafts Chat-Anzeige? Sie ist die einzige, wir zeigen selbst keine Nachrichten.
@@ -1372,6 +1496,10 @@ impl App {
                 self.armor(Some(bar), (0.0, 0.0), bar.w / 182.0, &gear, &mut out);
             }
         }
+        let h = screen.1;
+        let real = gear.bar.map(|(x, y, u)| hud::Rect { x: x * h, y: y * h, w: 182.0 * u * h, h: 22.0 * u * h });
+        self.loading_draw(screen, real, &mut out);
+        let p = self.config.profile();
         if p.modules[&Kind::Crosshair].enabled {
             let time = self.born.elapsed().as_secs_f32();
             hud::crosshair::draw((screen.0 / 2.0, screen.1 / 2.0), &p.crosshair, dpi, time, &mut out);
@@ -1642,7 +1770,7 @@ im Spiel: {}, angezeigt: {}",
         let on = |k: Kind| if self.module(k) { "an" } else { "aus" };
         let z = self.config.zoom;
         let size = self.screen.as_ref().and_then(Screen::size);
-        [
+        let head = [
             format!("Mett-Client {}", env!("CARGO_PKG_VERSION")),
             format!("Minecraft {}", game::version().unwrap_or("unbekannt".into())),
             format!("Start über den Launcher: {}", if self.zoom.is_some() { "ja" } else { "nein" }),
@@ -1664,8 +1792,17 @@ im Spiel: {}, angezeigt: {}",
             format!("Armor HUD: {}, {}", on(Kind::Armor), e.gear_states[0]),
             format!("Effekte: {}, {}", on(Kind::Potions), e.gear_states[1]),
             format!("Blickrichtung: {}, {}", on(Kind::Direction), e.turn_state),
-        ]
-        .join("\r\n")
+        ];
+        let mut lines: Vec<String> = head.into();
+        lines.push(String::new());
+        lines.push("Alle Funktionen:".into());
+        lines.extend(self.states.iter().filter(|s| !s.0.is_empty()).map(|(n, s)| format!("  {n}: {s}")));
+        lines.push(format!("Oberfläche: {}", gamemem::uitree::report()));
+        lines.push(format!("Symboltafeln: {}", sources::symbols::report()));
+        lines.push(String::new());
+        lines.push("Verlauf:".into());
+        lines.extend(crate::log::all().into_iter().map(|l| format!("  {l}")));
+        lines.join("\r\n")
     }
 
     pub fn input(&mut self, raw: &RAWINPUT) {

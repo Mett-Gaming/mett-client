@@ -1,0 +1,3 @@
+experience_bar_background.png und experience_bar_progress.png stammen aus Minecraft: Java Edition 26.3
+(assets/minecraft/textures/gui/sprites/hud/), © Mojang Studios. Mett nutzt sie für den Ladebalken auf der XP-Leiste,
+eingefärbt in den Mett-Farben (Entscheidung des Nutzers, 11.12.2026).

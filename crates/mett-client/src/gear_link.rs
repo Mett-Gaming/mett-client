@@ -33,6 +33,8 @@ pub struct Want {
     pub effects: bool,
     /// Lage der Schnellleiste.
     pub bar: bool,
+    /// Die eigene Figur ist gefunden: Erst dann sind Inventar und Effekte von ihren Wurzeln aus erreichbar.
+    pub body: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -117,6 +119,12 @@ impl Pace {
         self.wait = FIRST;
         self.next = self.last.map_or(Instant::now(), |t| t + REST);
     }
+
+    /// Jetzt gleich, und danach wieder kurz warten.
+    fn now(&mut self) {
+        self.wait = FIRST;
+        self.next = Instant::now();
+    }
 }
 
 struct Worker {
@@ -178,6 +186,11 @@ impl Worker {
     fn change(&mut self, w: Option<Want>) {
         if w.map(|w| w.pid) != self.want.map(|w| w.pid) {
             *self = Self::new(self.shared.clone());
+        } else if w.is_some_and(|w| w.body) && !self.want.is_some_and(|w| w.body) {
+            // Figur gerade gefunden: Was bisher nicht erreichbar war, ist es jetzt.
+            self.items.now();
+            self.effects.now();
+            self.bars.soon();
         } else if w.is_some_and(|w| w.playing) && !self.want.is_some_and(|w| w.playing) {
             self.items.soon();
             self.effects.soon();
