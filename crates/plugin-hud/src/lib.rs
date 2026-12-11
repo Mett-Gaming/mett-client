@@ -1,11 +1,8 @@
 //! Bildschirm und Eingabe von Mett im Spiel: zeichnet, was der Client schickt, und meldet ihm Eingaben. Was gezeigt
 //! wird und was Eingaben bedeuten, entscheidet der Client.
-#[cfg(feature = "messen")]
-mod depth;
 mod hook;
 mod input;
 mod mouse;
-#[cfg(feature = "welt3d")]
 mod world3d;
 mod zoom;
 
@@ -110,6 +107,7 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
     if !input::installed() {
         input::install();
     }
+    mouse::retry();
     if s.native.as_ref().is_some_and(|n| !n.is_for(swap)) {
         s.native = None;
     }
@@ -127,7 +125,6 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
     }
     // In der Welt zeichnen mit Minecrafts Renderer. Eingehängt wird erst, wenn etwas in die Welt soll (Chunk-Grenzen,
     // Hitboxen); ausgeschaltet bleibt das Spiel unberührt.
-    #[cfg(feature = "welt3d")]
     {
         let hitbox = link(|l| l.hitbox()).flatten();
         if (hitbox.is_some() || hud::world::has_world(&s.scene))
@@ -169,7 +166,6 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         s.sheets_new = true;
     }
     // Weltlinien für Minecrafts Renderer jedes Bild neu, auch leer: Sonst bliebe nach dem Abschalten das letzte Bild stehen.
-    #[cfg(feature = "welt3d")]
     world3d::set_lines(if zoom::hides() { vec![] } else { hud::world::world_lines(&s.scene) });
     let Some(n) = &mut s.native else { return Ok(()) };
     if std::mem::take(&mut s.sheets_new) {
@@ -181,10 +177,7 @@ fn draw(s: &mut State, swap: &IDXGISwapChain3) -> windows::core::Result<()> {
         if hud::world::has_world(&s.scene) {
             // Dinge in der Welt: mit der Kamera dieses Bilds umrechnen, damit nichts hinterherhängt.
             let live = link(|l| l.camera()).flatten().and_then(|(turn, eye)| camera_now(turn, eye));
-            #[cfg(feature = "welt3d")]
             let in_world = world3d::active();
-            #[cfg(not(feature = "welt3d"))]
-            let in_world = false;
             let scene = hud::world::resolve(&s.scene, (size.0 as f32, size.1 as f32), live, in_world);
             n.draw(&scene, true)?;
         } else {
@@ -223,11 +216,9 @@ pub unsafe extern "system" fn mett_plugin_load(_: *const Host) -> i32 {
         // Ohne Fenster bleibt die Anzeige, nur die Eingabe fällt aus.
         input::allow();
         input::install();
-        // Ohne GameInput bleibt nur die Kamera beweglich.
+        // Ohne GameInput bleibt nur die Kamera beweglich. Früh geladen gibt es GameInput noch nicht: dann beim Zeichnen.
+        mouse::allow();
         mouse::install();
-        // Nur für die Entwicklung: Tiefenpuffer des Spiels messen.
-        #[cfg(feature = "messen")]
-        let _ = depth::install();
         *s =
             Some(State { probe, native: None, failures: 0, scene: vec![], sheets: BTreeMap::new(), sheets_new: false });
         0
@@ -239,13 +230,7 @@ pub unsafe extern "system" fn mett_plugin_load(_: *const Host) -> i32 {
 pub extern "system" fn mett_plugin_unload() {
     // Ab hier meldet sich niemand mehr; der Client merkt es daran.
     zoom::clear();
-    #[cfg(feature = "messen")]
-    let measured = depth::uninstall();
-    #[cfg(not(feature = "messen"))]
-    let measured = true;
-    #[cfg(feature = "welt3d")]
-    let measured = measured & world3d::uninstall();
-    let clean = measured & input::uninstall() & mouse::uninstall() & hook::uninstall();
+    let clean = world3d::uninstall() & input::uninstall() & mouse::uninstall() & hook::uninstall();
     if clean {
         if let Some(mut s) = STATE.lock().unwrap_or_else(|e| e.into_inner()).take()
             && let Some(n) = &mut s.native
@@ -471,7 +456,7 @@ mod tests {
         }
         send(WM_CHAR, 8, 0);
         send(WM_KEYUP, b'A' as usize, 0);
-        assert_eq!(seen(), []);
+        assert_eq!(seen(), Vec::<u32>::new());
         // Vorher gedrückt: Loslassen muss ankommen, sonst läuft die Figur weiter.
         send(WM_KEYUP, w, 0);
         assert_eq!(seen(), [WM_KEYUP]);
@@ -491,7 +476,7 @@ mod tests {
         assert!(!input::blocked());
         send(WM_KEYDOWN, esc, 1 << 30);
         send(WM_KEYUP, esc, 0);
-        assert_eq!(seen(), []);
+        assert_eq!(seen(), Vec::<u32>::new());
         send(WM_KEYDOWN, esc, 0);
         send(WM_INPUT, 0, 0);
         send(WM_LBUTTONDOWN, 1, 0);
@@ -508,7 +493,7 @@ mod tests {
         send(WM_KEYDOWN, tab, 1 << 30);
         assert!(!input::blocked());
         send(WM_KEYUP, tab, 0);
-        assert_eq!(seen(), []);
+        assert_eq!(seen(), Vec::<u32>::new());
         assert_eq!(c.events(), [Event::Tab { down: true }, Event::Tab { down: false }]);
         // Zoom: ohne Zoom-Plugin bleiben Taste und Mausrad beim Spiel.
         let (zoom, wheel) = (b'C' as usize, 120 << 16);

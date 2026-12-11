@@ -1,3 +1,5 @@
+> Historical document (German), kept for reference. Current rules: [AGENTS.md](../../AGENTS.md), decisions: [decisions.md](../decisions.md).
+
 # Umbauplan: Mischform (Stand 28.11.2026, noch nicht begonnen)
 
 Ziel: Den Einstieg über Namen behalten, aber Lesen und Zeichnen dorthin verlegen, wo sie am wenigsten kosten. Der Nutzer

@@ -325,8 +325,36 @@ fn layout_fits(this: Obj, old: State) -> bool {
     LAYOUT.load(SeqCst) == 1
 }
 
+/// Set while unloading: from then on nothing hooks in again, not even a frame that is still drawing.
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Installing and uninstalling never run at the same time.
+static SWAP: Mutex<()> = Mutex::new(());
+/// Tries since the last attempt; the plugin loads early, before the game has GameInput, so it retries while drawing.
+static TRIES: AtomicU32 = AtomicU32::new(0);
+
+/// Is the mouse lock hooked in?
+pub fn installed() -> bool {
+    READING.at.load(SeqCst) != 0
+}
+
+/// When loading: installing is allowed again (in tests the same DLL loads several times).
+pub fn allow() {
+    STOPPED.store(false, SeqCst);
+}
+
+/// Called every frame until it works; only every 60th call really tries.
+pub fn retry() {
+    if !installed() && TRIES.fetch_add(1, SeqCst) % 60 == 59 {
+        install();
+    }
+}
+
 /// `false`: ohne Maussperre weiter.
 pub fn install() -> bool {
+    let _swap = lock(&SWAP);
+    if STOPPED.load(SeqCst) || installed() {
+        return false;
+    }
     unsafe {
         // Nur, wenn das Spiel GameInput selbst schon geladen hat.
         let Ok(dll) = GetModuleHandleW(w!("GameInputRedist.dll")) else { return false };
@@ -360,6 +388,8 @@ fn release() {
 
 /// `false`: Jemand sitzt inzwischen vor uns oder ein Aufruf läuft noch. Dann muss die DLL geladen bleiben.
 pub fn uninstall() -> bool {
+    let _swap = lock(&SWAP);
+    STOPPED.store(true, SeqCst);
     let mut clean = true;
     // Erst die Quelle schließen, damit sich nichts neu einhängt.
     let own = OWN.load(SeqCst);

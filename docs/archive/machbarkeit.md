@@ -1,3 +1,5 @@
+> Historical document (German), kept for reference. Current rules: [AGENTS.md](../../AGENTS.md), decisions: [decisions.md](../decisions.md).
+
 # Machbarkeit (M0), Bedrock 1.26.65.1, 2560×1440
 
 | Prüfung | Ergebnis |

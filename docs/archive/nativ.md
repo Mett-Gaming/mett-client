@@ -1,3 +1,5 @@
+> Historical document (German), kept for reference. Current rules: [AGENTS.md](../../AGENTS.md), decisions: [decisions.md](../decisions.md).
+
 # Alles nativ im Spiel (Entscheidung des Nutzers, 25.11.2026)
 
 Vorgabe: „Generell NICHTS mehr via Overlay.“ Anzeige, Menü und Chat laufen künftig als Plugins im Spiel. Das alte Overlay-Fenster ist entfernt.

@@ -1,3 +1,5 @@
+> Historical document (German), kept for reference. Current rules: [AGENTS.md](../../AGENTS.md), decisions: [decisions.md](../decisions.md).
+
 # Mett-Loader (Vorbild SKSE)
 
 | SKSE | Mett |

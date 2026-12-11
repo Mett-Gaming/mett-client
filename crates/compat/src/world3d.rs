@@ -34,6 +34,11 @@ pub const COLOR: u64 = 0x30;
 pub const TESSELLATOR: u64 = 0xB0;
 /// Art „Linien“ für `Tessellator::begin`.
 pub const LINES: u8 = 4;
+/// Camera of the frame (measured with 1.26.70; Latite has the same path 8 bytes earlier):
+/// `LevelRenderer` → its player part → position. Minecraft draws relative to it; the player's eye differs from it
+/// (view bobbing, another moment in time).
+pub const LEVEL_PLAYER: u64 = 0x488;
+pub const CAMERA: u64 = 0x660;
 
 /// Abstände zum Anfang des Abbilds.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,3 +1,5 @@
+> Historical document (German), kept for reference. Current rules: [AGENTS.md](../../AGENTS.md), decisions: [decisions.md](../decisions.md).
+
 # Welche Spieldaten Mett braucht (Stand 09.12.2026)
 
 Grundlage für den Umbau „keine Suche durch den ganzen Speicher mehr“. Heute findet jedes Lesemodul seine Objekte über eine

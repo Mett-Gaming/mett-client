@@ -1,24 +1,55 @@
-# Regeln für Mett-Client
+# Rules for this repository
 
-- Sprache: Deutsch. Einträge beginnen mit einem passenden Emoji.
-- **Updates von Bedrock dürfen nur die betroffene Funktion treffen.**
-  - **Nichts mehr als Overlay** (Entscheidung des Nutzers, `docs/nativ.md`): Anzeige, Menü und Chat laufen als Plugins im Spiel. Der Client entscheidet, das HUD-Plugin zeigt an und meldet Eingaben; ohne Lebenszeichen des Clients gibt es alles frei.
-  - **Plugins dürfen Spieldaten im Spiel lesen und Spielfunktionen einhängen** (Entscheidung des Nutzers, 09.12.2026), damit Mett so schnell wird wie andere Clients. Fundstellen kommen weiter über Namen oder Muster in `compat`, gelten nur für den laufenden Prozess und werden vor jedem Lesen geprüft; passt etwas nicht, fällt nur diese Funktion aus.
-  - Jede versionsabhängige Funktion hat eigene Muster in `compat`, wird bei jedem Spielstart geprüft und fällt einzeln aus.
-  - **Einstieg über Namen, die im laufenden Spiel lesbar sind** (Klassennamen, Knopfkennungen), nie über feste Adressen. Adressen gelten nur für den laufenden Prozess und werden nicht gespeichert. Laufende Nummern in Namen (`lambda_73`) zählen nicht als Name.
-  - **Feste Wege erlaubt** (Entscheidung des Nutzers, 09.12.2026): Von der Spielinstanz aus dürfen feste Abstände zu den Daten eines Moduls führen (`compat::paths`), je Spielversion bestimmt. Was am Ende des Wegs liegt, wird weiter über Namen oder Form geprüft; bricht ein Weg nach einem Update, fällt nur dieses Modul aus.
-  - Nicht eindeutig gefunden heißt aus. Nie raten, nie alte Adressen weiterbenutzen.
-  - Im Menü steht je Funktion, ob sie läuft und warum nicht.
-- **Alles von Mett nur beim Start über den Mett Launcher** (`--launcher`): HUD, Knöpfe, Pack, Link, Mini-Modul. Kein Autostart, nichts bleibt nach dem Spiel zurück; nur Einstellungen bleiben. `--dev` ist für die Entwicklung und installiert nichts.
-- Von außen liest nur `gamemem`, und nur lesend; im Spiel lesen und einhängen dürfen die Plugins (siehe oben).
-- Loader nach Vorbild SKSE (`docs/loader.md`): Kern ohne Hooks, jede Funktion ein eigenes Plugin, erst fragen, dann laden. Plugins nur aus dem eigenen Ordner. Auf Wunsch des Nutzers (25.11.2026) werden `hud`, `chat`, `chatui` und `zoom` beim Start über den Launcher immer geladen und dort nur an- und ausgeschaltet; ausgeschaltet ändern sie nichts am Spiel.
-- Nur `mett-inject` schreibt in fremde Prozesse (Kern laden, Plugins starten und stoppen).
-- Plugins: jede Funktion einzeln abschaltbar. HUD und Menü gehören zum Umfang; Eingriffe ins Spiel darüber hinaus sind standardmäßig aus. Umfang dieser Eingriffe: Bildschirmerkennung, Zoom, Crosshair ausblenden, Fullbright, eigene Größe der Schnellleiste und der Mett-Chat (empfangen, senden, Vanilla-Chat ausblenden). Der Chat kam auf ausdrücklichen Wunsch dazu; die frühere Grenze von 4 Hooks gilt für ihn nicht. Mehr nur nach Rückfrage.
-- Der Mett-Chat sendet nur, was der Nutzer selbst eingibt und abschickt. Kein automatisches Senden. Nachrichten werden nicht gespeichert.
-- Kein Treiber, kein Umgehen von Schutzmechanismen oder Anti-Cheat, keine Tarnung.
-  - Klarstellung des Nutzers (25.11.2026): Schrifttafeln (`font/glyph_XX`), die Minecraft zum Anzeigen schon ausgepackt im Arbeitsspeicher hat, dürfen im eigenen Chat gezeigt werden. Nur diese, nur im Arbeitsspeicher, nie auf der Platte, keine Weitergabe, keine Schlüssel, nichts entschlüsseln.
-- Keine Daten anderer Spieler: kein ESP, Radar, Reichweiten- oder Hitbox-Anzeige. Keine simulierten Eingaben.
-  - Ausnahme des Nutzers (25.11.2026): Das Tab-Menü zeigt Namen und Gesichter (8 × 8 Pixel aus dem Skin) aus Minecrafts Spielerliste. Nur das, nur solange die Taste gehalten wird, nur im Arbeitsspeicher, nichts wird gespeichert.
-  - Ausnahme des Nutzers (10.12.2026): Hitboxen wie in Java (F3 + B): Kästen um Wesen und Gegenstände in der Nähe, mit Augenhöhe und Blickrichtung, gezeichnet mit Minecrafts Renderer und hinter Blöcken verdeckt. Nur während des Spielens, ein- und ausschaltbar. Keine Namen, keine Entfernungen, kein Radar, nichts durch Wände sichtbar oder hervorgehoben; nichts wird gespeichert.
-- Eingaben werden nur gezählt, nie gespeichert.
-- Vor einem Eintrag: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+A client for Minecraft Bedrock Edition (Windows): HUD modules, menu, chat and in-world drawing, running as plugins
+inside the game. This file holds the rules every change must follow. Dated decisions and their reasons live in
+[`docs/decisions.md`](docs/decisions.md); when a rule here and an entry there seem to disagree, ask before changing either.
+
+## Principles
+
+- **Fair play.** No feature gives an advantage over players without the client. No ESP, radar, reach display, aim help,
+  auto-clicker, simulated input, movement or packet changes. Documented exceptions (see decisions): the Tab list shows
+  names and faces from Minecraft's player list; hitboxes like Java's F3 + B.
+- **No anti-cheat bypass.** No driver, no disguise, no hiding from detection, no decryption, no keys.
+- **Nothing stored that isn't the user's own.** Inputs are only counted, never recorded. Chat messages are never stored.
+  Data about other players is used only while it is on screen and never leaves the PC (see Privacy & Sync).
+- **The chat sends only what the user typed and sent.** Nothing is sent automatically.
+- **Every feature can be switched off on its own.** Interventions in the game beyond showing the HUD and the menu are
+  off by default; new kinds of intervention need the owner's approval and an entry in `docs/decisions.md`.
+- **Not found unambiguously means off.** Never guess, never reuse old addresses. When something breaks after a Bedrock
+  update, only that feature turns off, and the menu says which feature runs and why not.
+- **Everything only when started through the launcher.** HUD, resource pack, plugins and hooks exist only for that
+  session; nothing autostarts and nothing stays behind after the game closes, apart from the user's settings. `--dev`
+  is for development and installs nothing.
+
+## Architecture
+
+- **Plugins run inside the game** (`crates/plugin-*`) and may read game data and hook game functions. The client
+  (`crates/mett-client`) decides what to show; the HUD plugin draws and reports input back. Without a heartbeat from the
+  client, the plugins release everything.
+- **Only the inject crate writes into another process** (load the core, start and stop plugins).
+- **Entry points come from names readable in the running game** (class names, function signatures kept for profiling,
+  component names, button ids), never from fixed addresses. Running numbers in names (`lambda_73`) don't count as names.
+  Addresses are valid only for the running process and are never saved.
+- **Version-dependent knowledge lives in `crates/compat` only:** patterns, offsets inside game objects, fixed paths from
+  the game instance (`compat::paths`). Each is checked at every game start; what is found at the end of a path is still
+  verified by name or shape.
+- **Reading from outside** (`crates/gamemem`) is read-only and meant to shrink: new features read inside the game.
+- **Unloading must be safe:** every hook can be removed without a race (no re-install while unloading, wait until no
+  call is inside our code); if that's not possible, the plugin stays loaded.
+- Development-only plugins live in `devtools/` and are never shipped.
+
+## Privacy & Sync
+
+- What may leave the PC: the user's own account, presence (online, client version, and their server only if they allow
+  it), friends, own waypoints, own cosmetics, crash reports only when the user clicks "send".
+- The client **never sends other players' ids** (XUIDs, names). Each user reports only themselves; the backend answers
+  with the client users on the same server, and the client matches them locally against the player list.
+- Chat, inputs and screenshots never leave the PC.
+
+## Workflow
+
+- Before every commit: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`. CI runs the same.
+- Code, comments, docs, commit messages and these rules are in English. The UI is German and English.
+- Commit messages: a short English summary line, may start with a fitting emoji.
+- Before deploying into a game the owner is playing, ask first.

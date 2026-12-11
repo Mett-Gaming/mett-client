@@ -36,6 +36,11 @@ impl Plugins {
         }
         // Immer nur einer lädt.
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        // Already loaded into this game: several features ask for the same plugin, loading it again is wasted work.
+        let running = |s: &[(String, u32)]| s.iter().any(|p| p.0 == name && p.1 == mett_plugin::state::LOADED);
+        if *loaded == Some(pid) && mett_inject::status(pid).is_ok_and(|s| running(&s)) {
+            return Ok(());
+        }
         *loaded = Some(pid);
         mett_inject::start(pid, &core, &[name]).map_err(|e| {
             *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((name.into(), e.code().0 as u32));

@@ -1,7 +1,7 @@
 # 🎨 Zeichnen in der Welt mit Tiefe (Plan, 10.12.2026)
 
 Ziel: Linien und Flächen in der Welt, die hinter Blöcken verschwinden, für spätere Funktionen. Chunk-Grenzen bleiben wie
-in Java ohne Tiefe. Hitboxen oder Umrisse anderer Spieler bleiben ausgeschlossen (`AGENTS.md`).
+in Java ohne Tiefe. Hitboxen kamen am 10.12.2026 als Ausnahme dazu (siehe `docs/decisions.md`).
 
 ## Weg
 Nur Standardaufrufe von Direct3D 12, keine Stellen in Minecrafts Renderer:

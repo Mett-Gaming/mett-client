@@ -1,5 +1,5 @@
-//! Zeichnen in der Welt mit Minecrafts eigenem Renderer (Test, Feature `welt3d`). Die Stellen findet der Client
-//! (`compat::world3d`) und gibt sie über die Verbindung.
+//! Drawing in the world with Minecraft's own renderer (chunk borders, hitboxes). The client finds the spots
+//! (`compat::world3d`) and passes them over the link.
 //!
 //! - Das Plugin trägt sich in den Platz von `InGamePlayScreen::render` in dessen Funktionstabelle ein. Nur von dort
 //!   aus (über `_renderLevel`) läuft das eigentliche Zeichnen der Welt.
@@ -14,15 +14,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use windows::Win32::System::Memory::*;
 
-/// Abstände im `ScreenContext` (gemessen mit 1.26.70): Zeiger auf die Farbe und auf den Tessellator.
-const COLOR: u64 = 0x30;
-const TESSELLATOR: u64 = 0xB0;
-/// Art „Linien“ für `Tessellator::begin`.
-const LINES: u8 = 4;
-/// Kamera des Bilds (gemessen mit 1.26.70, wie Latite, dort 8 Byte früher): `LevelRenderer` → Spielerteil → Position.
-/// Minecraft zeichnet relativ zu ihr; das Auge der Figur weicht davon ab (Wackeln beim Gehen, anderer Zeitpunkt).
-const LEVEL_PLAYER: u64 = 0x488;
-const CAMERA: u64 = 0x660;
+// Version-dependent offsets live in `compat` only.
+use compat::world3d::{CAMERA, COLOR, JUMP, LEVEL_PLAYER, LINES, TESSELLATOR};
 /// Weiter weg vom Auge ist es nicht die Kamera.
 const CAMERA_NEAR: f32 = 4.0;
 
@@ -38,7 +31,6 @@ static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static PATCH: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 /// Tessellator aus dem Kontext von `render`; das Weltzeichnen muss denselben haben.
 static OUTER_TESS: AtomicU64 = AtomicU64::new(0);
-const JUMP: usize = 14;
 static SLOT: AtomicUsize = AtomicUsize::new(0);
 static OLD: AtomicUsize = AtomicUsize::new(0);
 static INSIDE: AtomicU64 = AtomicU64::new(0);

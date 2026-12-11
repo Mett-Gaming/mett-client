@@ -8,13 +8,8 @@ publish.workspace = true
 name = "mett_hud"
 crate-type = ["cdylib"]
 
-[features]
-# Nur für die Entwicklung: Tiefenpuffer des Spiels messen.
-messen = []
-# Noch Test: in der Welt zeichnen mit Minecrafts eigenem Renderer.
-welt3d = []
-
 [dependencies]
+compat = { path = "../compat" }
 hud = { path = "../hud" }
 hudlink = { path = "../hudlink" }
 mett-plugin = { path = "../mett-plugin" }

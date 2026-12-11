@@ -49,6 +49,16 @@ const LOADING_HOLD: f32 = 1.5;
 const LOADING_FAILED: f32 = 8.0;
 const LOADING_FADE: f32 = 0.6;
 
+/// States for the loading bar: a feature that already had a result during this load counts as done, even if it is
+/// searching again (retry).
+fn settle(
+    states: &[(&'static str, &'static str)],
+    settled: &std::collections::BTreeSet<&'static str>,
+) -> Vec<(&'static str, &'static str)> {
+    let busy = |s: &str| hud::loading::class(s) == hud::loading::Class::Loading;
+    states.iter().map(|&(n, s)| if busy(s) && settled.contains(n) { (n, "läuft") } else { (n, s) }).collect()
+}
+
 /// Laden nach dem Betreten einer Welt.
 struct Loading {
     start: Instant,
@@ -57,6 +67,9 @@ struct Loading {
     shown: f32,
     /// Was beim Abschluss fehlgeschlagen war.
     failed: Vec<String>,
+    /// Features that already had a result (running or failed) during this load; going back to searching afterwards
+    /// (retries) does not hold the load up any more.
+    settled: std::collections::BTreeSet<&'static str>,
 }
 
 /// So oft wird im Hauptmenü nach dem Platz der angepinnten Server gesehen.
@@ -130,6 +143,8 @@ pub struct App {
     world_seen: bool,
     /// Die eigene Figur war in dieser Welt schon bekannt.
     body_seen: bool,
+    /// Seit wann in dieser Welt, und auf welchem Server (für den Verlauf beim Verlassen, etwa nach einem Kick).
+    world_since: Option<(Instant, Option<std::net::Ipv4Addr>)>,
     /// Zuletzt war die eigene Figur bekannt, und wann sie verschwand.
 
     /// Auf diesem angepinnten Server wurde gedrückt.
@@ -220,6 +235,7 @@ impl App {
             loading: None,
             world_seen: false,
             body_seen: false,
+            world_since: None,
 
             fov: None,
             shots: Shots::default(),
@@ -858,15 +874,35 @@ impl App {
             self.body_seen = false;
             self.world_seen = false;
             self.loading = None;
-            crate::log::line("Welt verlassen");
+            // Ein Kick zeigt sich hier: Welt verlassen, ohne dass Mett davor etwas getan hat.
+            let (since, server) = self.world_since.take().map_or((None, None), |(t, s)| (Some(t), s));
+            let time = since.map_or(String::new(), |t| {
+                let s = t.elapsed().as_secs();
+                format!(" nach {} min {} s", s / 60, s % 60)
+            });
+            let place = server.map_or("eigene Welt oder Server unbekannt".into(), |ip| format!("Server {ip}"));
+            crate::log::line(format!("Welt verlassen{time} ({place})"));
+        }
+        if let (Some(w), Some(ip)) = (self.world_since.as_mut(), self.ping.as_ref().and_then(PingLink::server)) {
+            w.1 = Some(ip);
         }
         if self.playing() && !self.world_seen {
             self.world_seen = true;
+            self.world_since = Some((Instant::now(), self.ping.as_ref().and_then(PingLink::server)));
             crate::log::line("Welt betreten");
-            self.loading = Some(Loading { start: Instant::now(), finished: None, shown: 0.0, failed: vec![] });
+            self.loading = Some(Loading {
+                start: Instant::now(),
+                finished: None,
+                shown: 0.0,
+                failed: vec![],
+                settled: Default::default(),
+            });
         }
-        let states = self.loading_states();
+        let raw = self.loading_states();
         let Some(l) = self.loading.as_mut().filter(|l| l.finished.is_none()) else { return };
+        use hud::loading::{Class, class};
+        l.settled.extend(raw.iter().filter(|s| matches!(class(s.1), Class::Ready | Class::Failed)).map(|s| s.0));
+        let states = settle(&raw, &l.settled);
         let p = hud::loading::progress(&states);
         // Gleich nach dem Betreten haben viele Funktionen noch gar nicht angefangen.
         let started = l.start.elapsed() >= LOADING_LEAST;
@@ -894,10 +930,10 @@ impl App {
         if self.editor.is_some() || self.in_menu && self.chat_open.is_none() {
             return;
         }
-        let states = self.loading_states();
+        let raw = self.loading_states();
         let style = self.config.profile().design.style;
         let Some(l) = self.loading.as_mut() else { return };
-        let p = hud::loading::progress(&states);
+        let p = hud::loading::progress(&settle(&raw, &l.settled));
         let target = if l.finished.is_some() { 1.0 } else { p.fraction() };
         // Wie Minecrafts XP-Leiste: sofort auf dem echten Stand.
         l.shown = target;
@@ -1986,5 +2022,19 @@ fn client_area(hwnd: HWND) -> Option<RECT> {
         ClientToScreen(hwnd, &mut p).ok().ok()?;
         let area = RECT { left: p.x, top: p.y, right: p.x + r.right, bottom: p.y + r.bottom };
         (r.right > 0 && r.bottom > 0).then_some(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settled_features_do_not_hold_up_loading() {
+        let settled = std::collections::BTreeSet::from(["Spielerliste"]);
+        let states = [("Spielerliste", "wird in der Welt gesucht"), ("Zoom", "wird gesucht")];
+        let p = hud::loading::progress(&settle(&states, &settled));
+        // The player list had a result before and searches again: done. Zoom never had one: still loading.
+        assert_eq!((p.done, p.total, p.current.as_deref()), (1, 2, Some("Zoom")));
     }
 }
