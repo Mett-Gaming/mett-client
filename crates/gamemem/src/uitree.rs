@@ -109,10 +109,15 @@ fn spots(r: &Reader, names: [&str; 3]) -> [Vec<u64>; 3] {
     std::array::from_fn(|k| hits.iter().filter(|h| h.0 == k).map(|h| h.1).collect())
 }
 
-/// Funktionstabelle und Abstand des Namens: nur, was für alle drei Namen gilt.
+/// Funktionstabelle und Abstand des Namens: nur, was für alle gefundenen Namen gilt. Die ersten beiden müssen da sein;
+/// der dritte (die Wurzel) fehlt im Gelesenen manchmal, weil die Suche von ihren Wurzeln aus nicht bis zu ihm reicht.
+/// Er wird dann beim Lernen direkt über den Verweis nachgelesen und dort über seinen Namen geprüft.
 fn class(read: Read, spots: &[Vec<u64>; 3], image: &Range<u64>) -> Option<(u64, u64)> {
+    if spots[0].is_empty() || spots[1].is_empty() {
+        return None;
+    }
     let mut all: Option<HashSet<(u64, u64)>> = None;
-    for list in spots {
+    for list in spots.iter().filter(|l| !l.is_empty()) {
         let mut here = HashSet::new();
         for at in list {
             for back in (8..=0x80).step_by(8) {
@@ -256,8 +261,14 @@ fn learn(read: Read, all: &Elements, image: &Range<u64>, table: u64, name: u64) 
         let up = |a: u64, n: &str| {
             all.get(&a).map(|b| long(b, *o)).filter(|a| all.get(a).is_some_and(|b| named(b, name, n)))
         };
+        // Die Wurzel fehlt im Gelesenen oft: direkt über den Verweis nachlesen, Name und Tabelle müssen stimmen.
+        let root = |a: u64| {
+            let up = all.get(&a).map(|b| long(b, *o));
+            let mut b = vec![0u8; SPAN];
+            up.is_some_and(|r| r > 0x10000 && read(r, &mut b) && long(&b, 0) == table && named(&b, name, ROOT))
+        };
         // Mehr als die Hälfte: Von Elementen am Rand des Gelesenen fehlen die Eltern; eindeutig macht es die Namenskette.
-        fits * 2 > all.len() && panels.iter().any(|p| up(*p, PARENT).and_then(|s| up(s, ROOT)).is_some())
+        fits * 2 > all.len() && panels.iter().any(|p| up(*p, PARENT).is_some_and(root))
     }))?;
     // Fehlende Eltern direkt über ihren Verweis nachlesen: Beim Lesen ab den Wurzeln fehlen sie im Gelesenen oft.
     let completed = ancestors(read, all, parent, table);
@@ -986,6 +997,24 @@ mod tests {
     #[test]
     fn leitet_den_aufbau_ab() {
         assert_eq!(Game::new().learn(), Some(EXPECTED));
+    }
+
+    #[test]
+    fn root_missing_from_the_scan_is_read_directly() {
+        // Seen on another PC: the search from its roots did not reach `root_panel`; it is still readable.
+        let g = Game::new();
+        let all: Elements = g
+            .mem
+            .iter()
+            .filter(|(a, b)| b.len() == SPAN && long(b, 0) == TABLE && **a != 0x10_2000)
+            .map(|(a, b)| (*a, b.clone()))
+            .collect();
+        let image = TABLE..TABLE + 0x1000;
+        let learned = learn(&|a, o| g.read(a, o), &all, &image, TABLE, 0x30);
+        assert_eq!(learned.map(|l| (l.parent, l.children)), Some((0xA0, 0xA8)));
+        // The class is found from the two names that are there.
+        let spots = [vec![0x10_4000 + 0x30], vec![0x10_3000 + 0x30], vec![]];
+        assert_eq!(class(&|a, o| g.read(a, o), &spots, &image), Some((TABLE, 0x30)));
     }
 
     #[test]
