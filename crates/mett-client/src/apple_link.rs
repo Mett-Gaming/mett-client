@@ -166,6 +166,9 @@ impl Worker {
                 && let Ok((base, image)) = gamemem::image(g.pid)
             {
                 g.names = attributes::names(&g.reader, base, &image);
+                if g.names.is_none() {
+                    gamemem::forget_image();
+                }
             }
             if g.layout.is_none()
                 && let Ok(range) = gamemem::image_range(g.pid)

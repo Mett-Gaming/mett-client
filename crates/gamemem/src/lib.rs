@@ -61,9 +61,6 @@ fn first_module(pid: u32) -> Result<MODULEENTRY32W> {
 /// Das Programmabbild des Spiels, einmal je Spielstart gelesen und dann geteilt (gut 300 MB). In den ersten Sekunden
 /// nach dem Start ist es noch nicht vollständig; dann wird es nicht behalten.
 pub fn image(pid: u32) -> Result<(u64, std::sync::Arc<Vec<u8>>)> {
-    /// Prozess, Anfang, Inhalt.
-    type Kept = (u32, u64, std::sync::Arc<Vec<u8>>);
-    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((p, base, bytes)) = kept.as_ref()
         && *p == pid
@@ -87,6 +84,17 @@ pub fn image(pid: u32) -> Result<(u64, std::sync::Arc<Vec<u8>>)> {
         *kept = Some((pid, base as u64, bytes.clone()));
     }
     Ok((base as u64, bytes))
+}
+
+/// Process, start, content of the program image kept by [`image`].
+type Kept = (u32, u64, std::sync::Arc<Vec<u8>>);
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+/// Drop the kept image, the next [`image`] reads it again. Needed when something was not found: descriptions of game
+/// components live in the writable section and are created only when the game first uses them (e.g. on entering the
+/// first world), so an image read in the main menu lacks them for good.
+pub fn forget_image() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 pub struct Reader(HANDLE);

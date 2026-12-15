@@ -11,6 +11,8 @@ const FRESH: Duration = Duration::from_millis(15);
 const IDLE: Duration = Duration::from_millis(250);
 const FIRST: Duration = Duration::from_secs(1);
 const SLOWEST: Duration = Duration::from_secs(30);
+/// So many fresh images without the component names mean: doesn't fit this game version.
+const GIVE_UP: u32 = 5;
 
 /// Position fürs gezeigte Bild, zwischen den Spieltakten weitergerechnet; die Spielposition springt 20-mal je Sekunde.
 const POSITION: &str = "RenderPositionComponent";
@@ -142,6 +144,8 @@ struct Worker {
     /// Beschreibungen der weiteren Bausteine; je Spielstart.
     infos: Option<[Option<u64>; 11]>,
     stores: Option<Stores>,
+    /// Fresh images in a row without the component names.
+    misses: u32,
     next: Instant,
     wait: Duration,
     last: Option<([f32; 3], Instant)>,
@@ -157,6 +161,7 @@ impl Worker {
             own: None,
             infos: None,
             stores: None,
+            misses: 0,
             next: Instant::now(),
             wait: FIRST,
             last: None,
@@ -202,6 +207,14 @@ impl Worker {
             match o.read(r) {
                 Some((pitch, yaw)) => {
                     if self.stores.is_none() {
+                        // Some components appear only later (first effect, first hitbox): read the missing ones afresh,
+                        // once per world.
+                        if self.infos.is_some_and(|i| i.contains(&None)) {
+                            gamemem::forget_image();
+                            if let Ok((base, image)) = gamemem::image(pid) {
+                                self.infos = Some(NAMES.map(|n| rotation::info_of(base, &image, n)));
+                            }
+                        }
                         self.stores = Some(find_stores(r, o, self.infos.unwrap_or_default()));
                     }
                     let body = self.body(pitch, yaw);
@@ -221,19 +234,29 @@ impl Worker {
                 self.types = rotation::types(base, &image);
                 self.infos = Some(NAMES.map(|n| rotation::info_of(base, &image, n)));
                 if self.types.is_none() {
-                    // Die Namen ändern sich im laufenden Spiel nicht mehr.
-                    (self.next, self.wait) = (Instant::now() + SLOWEST, SLOWEST);
-                    return ("passt nicht zu dieser Spielversion", None);
+                    // The game may not have created them yet: read a fresh image next time.
+                    gamemem::forget_image();
+                    self.misses += 1;
+                    self.next = Instant::now() + self.wait;
+                    self.wait = (self.wait * 2).min(SLOWEST);
+                    return (self.missing(), None);
                 }
+                self.misses = 0;
             }
             self.own = self.types.as_ref().and_then(|t| rotation::find(r, t));
             self.next = Instant::now() + self.wait;
             self.wait = (self.wait * 2).min(SLOWEST);
         }
-        if self.types.is_none() && self.wait == SLOWEST {
-            return ("passt nicht zu dieser Spielversion", None);
+        (self.missing(), None)
+    }
+
+    /// Only after several fresh reads is it really the game version.
+    fn missing(&self) -> &'static str {
+        if self.types.is_none() && self.misses >= GIVE_UP {
+            "passt nicht zu dieser Spielversion"
+        } else {
+            "wird in der Welt gesucht"
         }
-        ("wird in der Welt gesucht", None)
     }
 
     fn body(&mut self, pitch: f32, yaw: f32) -> Body {
